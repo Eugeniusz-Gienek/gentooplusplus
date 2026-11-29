@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+    <maintainer type="person">
+        <email>donotspamme@example.com</email>
+        <name>eugeniusz-gienek</name>
+        <description>If wannah reach - use Github issues system please.</description>
+    </maintainer>
+    <use/>
+    <upstream>
+        <remote-id type="github">mrbumpy409/GeneralUser-GS</remote-id>
+        <bugs-to>https://github.com/mrbumpy409/GeneralUser-GS/issues</bugs-to>
+    </upstream>
+</pkgmetadata>
