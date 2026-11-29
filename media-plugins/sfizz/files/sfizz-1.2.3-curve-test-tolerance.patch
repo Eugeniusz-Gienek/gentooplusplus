@@ -1,0 +1,50 @@
+Centre the linear-curve test expectations on the exact values.
+
+curve 0 is a straight line 0..1, so f(0.3) is exactly 0.3 (curve 2, 1..0,
+gives exactly 0.7). The tests expected 0.299 / 0.701 with a 1e-3 margin,
+which puts the correct answer right on the edge of the accepted window.
+Whether it passes then depends on the last float bit: the running-sum ramp
+(start += step) lands at 0.29999989 and passes, but GCC 15 may legally
+reassociate it under -ffast-math into start + i*step, which is *more*
+accurate, gives 0.3f (0.30000001) and fails.
+
+diff --git a/library/tests/CurveT.cpp b/library/tests/CurveT.cpp
+index 68a88b9..ed2d25a 100644
+--- a/library/tests/CurveT.cpp
++++ b/library/tests/CurveT.cpp
+@@ -21,7 +21,7 @@ TEST_CASE("[Curve] Bipolar 0 to 1")
+     REQUIRE( curve.evalCC7(85) == Approx(0.669).margin(1e-3) );
+     REQUIRE( curve.evalNormalized(0.0f) == 0.0f );
+     REQUIRE( curve.evalNormalized(1.0f) == 1.0f );
+-    REQUIRE( curve.evalNormalized(0.3f) == Approx(0.299).margin(1e-3) );
++    REQUIRE( curve.evalNormalized(0.3f) == Approx(0.3).margin(1e-3) );
+ }
+ 
+ TEST_CASE("[Curve] Bipolar -1 to 1")
+@@ -47,7 +47,7 @@ TEST_CASE("[Curve] Bipolar 1 to 0")
+     REQUIRE( curve.evalCC7(85) == Approx(0.331).margin(1e-3) );
+     REQUIRE( curve.evalNormalized(0.0f) == 1.0f );
+     REQUIRE( curve.evalNormalized(1.0f) == 0.0f );
+-    REQUIRE( curve.evalNormalized(0.3f) == Approx(0.701).margin(1e-3) );
++    REQUIRE( curve.evalNormalized(0.3f) == Approx(0.7).margin(1e-3) );
+ }
+ 
+ TEST_CASE("[Curve] Bipolar 1 to -1")
+@@ -217,7 +217,7 @@ TEST_CASE("[Curve] Default CurveSet")
+     REQUIRE(curveSet.getNumCurves() == 7);
+     REQUIRE( curveSet.getCurve(0).evalNormalized(0.0f) == 0.0f );
+     REQUIRE( curveSet.getCurve(0).evalNormalized(1.0f) == 1.0f );
+-    REQUIRE( curveSet.getCurve(0).evalNormalized(0.3f) == Approx(0.299).margin(1e-3) );
++    REQUIRE( curveSet.getCurve(0).evalNormalized(0.3f) == Approx(0.3).margin(1e-3) );
+ 
+     REQUIRE( curveSet.getCurve(1).evalNormalized(0.0f) == -1.0f );
+     REQUIRE( curveSet.getCurve(1).evalNormalized(1.0f) == 1.0f );
+@@ -225,7 +225,7 @@ TEST_CASE("[Curve] Default CurveSet")
+ 
+     REQUIRE( curveSet.getCurve(2).evalNormalized(0.0f) == 1.0f );
+     REQUIRE( curveSet.getCurve(2).evalNormalized(1.0f) == 0.0f );
+-    REQUIRE( curveSet.getCurve(2).evalNormalized(0.3f) == Approx(0.701).margin(1e-3) );
++    REQUIRE( curveSet.getCurve(2).evalNormalized(0.3f) == Approx(0.7).margin(1e-3) );
+ 
+     REQUIRE( curveSet.getCurve(3).evalNormalized(0.0f) == 1.0f );
+     REQUIRE( curveSet.getCurve(3).evalNormalized(1.0f) == -1.0f );

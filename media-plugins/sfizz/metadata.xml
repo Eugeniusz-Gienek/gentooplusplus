@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>donotspamme@example.com</email>
+		<name>eugeniusz-gienek</name>
+		<description>If wannah reach - use Github issues system please.</description>
+	</maintainer>
+	<use>
+		<flag name="gui">Build the graphical user interface of the LV2 plugin (vstgui, X11/xcb)</flag>
+		<flag name="jack">Build sfizz_jack, the stand-alone JACK client</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">sfztools/sfizz-ui</remote-id>
+		<remote-id type="github">sfztools/sfizz</remote-id>
+		<bugs-to>https://github.com/sfztools/sfizz/issues</bugs-to>
+	</upstream>
+</pkgmetadata>

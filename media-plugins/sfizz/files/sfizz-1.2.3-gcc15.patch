@@ -1,0 +1,35 @@
+Fix build with GCC 15 (and GCC >= 14 for the vstgui part).
+
+- vendored abseil LTS 20230125: container_memory.h uses uintptr_t without
+  including <cstdint>; GCC 15's libstdc++ no longer pulls it in transitively.
+  Same fix as upstream abseil PR #1739 / Gentoo bug 937307.
+  Only bites with asserts enabled (no -DNDEBUG), which is what Gentoo builds.
+- vendored vstgui: FinalAction's move constructor calls the bool member
+  `invoke` as if it were a function. Never instantiated, so older GCC
+  ignored it; GCC >= 14 rejects it. See sfztools/sfizz-ui#139 / #140.
+
+diff --git a/library/external/abseil-cpp/absl/container/internal/container_memory.h b/library/external/abseil-cpp/absl/container/internal/container_memory.h
+index bfa4ff9..98fedd4 100644
+--- a/library/external/abseil-cpp/absl/container/internal/container_memory.h
++++ b/library/external/abseil-cpp/absl/container/internal/container_memory.h
+@@ -17,6 +17,7 @@
+ 
+ #include <cassert>
+ #include <cstddef>
++#include <cstdint>
+ #include <cstring>
+ #include <memory>
+ #include <new>
+diff --git a/plugins/editor/external/vstgui4/vstgui/lib/finally.h b/plugins/editor/external/vstgui4/vstgui/lib/finally.h
+index f2ad292..b795e30 100644
+--- a/plugins/editor/external/vstgui4/vstgui/lib/finally.h
++++ b/plugins/editor/external/vstgui4/vstgui/lib/finally.h
+@@ -18,7 +18,7 @@ public:
+ 	FinalAction (FinalAction&& other) noexcept
+ 	{
+ 		action = std::move (other.action);
+-		other.invoke (false);
++		other.invoke = false;
+ 	}
+ 	FinalAction (const FinalAction&) = delete;
+ 	FinalAction& operator= (const FinalAction&) = delete;
