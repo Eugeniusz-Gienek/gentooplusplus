@@ -3,27 +3,24 @@
 
 EAPI=8
 
-DESCRIPTION="The GeneralUser soundfont"
-HOMEPAGE="https://schristiancollins.com/generaluser.php"
+# upstream commit "Update SoundFont to v2.0.3": a URL whose content can't change
+COMMIT="97049183643d5fc5a9322a69c5b09efb667c6c3a"
 
-SRC_URI="https://drive.google.com/uc?export=download&id=12ZzM70Nxnr4vqyUF0bbRKE_HXQgLRNid -> GeneralUser-GS.sf2"
-
-#SRC_URI="https://github.com/mrbumpy409/GeneralUser-GS/raw/refs/heads/main/GeneralUser-GS.sf2"
-
-LICENSE="MIT"
-SLOT="0"
-KEYWORDS="amd64 ~arm64 ~ppc ~ppc64 x86"
-IUSE=""
-
-RDEPEND=""
-
+DESCRIPTION="The GeneralUser GS soundfont"
+HOMEPAGE="https://schristiancollins.com/generaluser.php https://github.com/mrbumpy409/GeneralUser-GS"
+SRC_URI="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/${COMMIT}/GeneralUser-GS.sf2 -> ${P}.sf2"
 S="${WORKDIR}"
 
+LICENSE="GeneralUser-GS"
+SLOT="0"
+KEYWORDS="amd64 ~arm64 ~ppc ~ppc64 x86"
+
 src_unpack() {
-	cp "${DISTDIR}/GeneralUser-GS.sf2" "${S}/" || die
+	# the distfile is the soundfont itself, nothing to unpack
+	:
 }
 
 src_install() {
 	insinto /usr/share/sounds/sf2
-	doins GeneralUser-GS.sf2
+	newins "${DISTDIR}/${P}.sf2" GeneralUser-GS.sf2
 }
