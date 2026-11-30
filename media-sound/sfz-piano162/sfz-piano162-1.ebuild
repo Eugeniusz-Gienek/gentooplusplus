@@ -20,4 +20,4 @@ SLOT="0"
 KEYWORDS="~amd64"
 RESTRICT="binchecks bindist fetch mirror strip"
 
-BDEPEND="app-arch/7zip"
+BDEPEND="app-arch/libarchive[lzma]"

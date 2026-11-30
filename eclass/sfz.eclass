@@ -18,9 +18,11 @@
 #
 # Distfiles whose archive type is not known in advance (Google Drive
 # downloads, hand-downloaded files) are named "*.archive" and unpacked by
-# content (zip, 7z, rar, tar.*) instead of by name; such ebuilds need
-# BDEPEND="app-arch/7zip".  If a download turns out to be an HTML page
-# (e.g. Google Drive's large-file warning), unpacking stops with a hint.
+# content (zip, 7z, RAR 4/5, tar.*) with libarchive's bsdtar, whose RAR
+# reader is free software (no unRAR licence, no app-arch/7zip[rar]); such
+# ebuilds need BDEPEND="app-arch/libarchive[lzma]".  If a download turns
+# out to be an HTML page (e.g. Google Drive's large-file warning),
+# unpacking stops with a hint.
 #
 # Libraries that can only be downloaded by hand (BitTorrent, OneDrive
 # share pages...) additionally set RESTRICT="fetch" and list the matching
@@ -44,7 +46,7 @@
 # SLOT="0"
 # KEYWORDS="~amd64"
 # RESTRICT="binchecks strip"
-# BDEPEND="app-arch/7zip"
+# BDEPEND="app-arch/libarchive[lzma]"
 # @CODE
 
 case ${EAPI} in
@@ -96,14 +98,13 @@ _sfz_extract() {
 	local file=${1} dir=${2} magic
 	magic=$(od -An -tx1 -N6 "${file}" | tr -d ' \n') || die
 	case ${magic} in
-		504b0304*|504b0506*|504b0708*|377abcaf271c*|52617221*)
-			# zip, 7z, rar
-			7zz x -y -aoa -bso0 -bsp0 -o"${dir}" "${file}" \
-				|| die "unpacking ${file##*/} failed (RAR archives need app-arch/7zip[rar])"
-			;;
-		1f8b*|fd377a585a00*|425a68*|28b52ffd*)
-			# tar.gz, tar.xz, tar.bz2, tar.zst
-			tar -xf "${file}" -C "${dir}" || die "unpacking ${file##*/} failed"
+		504b0304*|504b0506*|504b0708*|377abcaf271c*|52617221*|1f8b*|fd377a585a00*|425a68*|28b52ffd*)
+			# zip, 7z, rar (v4 and v5), tar.gz/xz/bz2/zst: libarchive reads all
+			# of them.  Force a UTF-8 locale, otherwise bsdtar refuses
+			# non-ASCII member names (e.g. Japanese folder names) under C.
+			LC_ALL=C.UTF-8 bsdtar -xf "${file}" -C "${dir}" \
+				--no-same-owner --no-same-permissions \
+				|| die "unpacking ${file##*/} failed"
 			;;
 		3c*|efbbbf3c*|0a3c*|0d0a3c*)
 			eerror "${file##*/} is an HTML page, not an archive. Google Drive sends"
