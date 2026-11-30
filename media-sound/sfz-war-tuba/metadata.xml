@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<longdescription>War Tuba by Karoryfer Samples. War Tuba is a tuba sample library created with the tuba player from Hańba!, Karoryfer Lecolds&#x27; surprisingly successful folk-punk band.</longdescription>
+	<upstream>
+		<remote-id type="github">sfzinstruments/karoryfer.war-tuba</remote-id>
+	</upstream>
+</pkgmetadata>

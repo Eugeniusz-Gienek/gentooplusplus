@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<longdescription>jRhodes3d by Jeff Learman. 1977 Rhodes Mark I Stage 73, unlooped, with velocity crossfade option. License for samples: CC-BY-NC License for everything else: CC0 License for musicians using this to make music: CC0</longdescription>
+	<upstream>
+		<remote-id type="github">sfzinstruments/jlearman.jRhodes3d</remote-id>
+	</upstream>
+</pkgmetadata>

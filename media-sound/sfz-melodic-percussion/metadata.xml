@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<use>
+		<flag name="nonfree">Also pull in libraries whose licence is not in @FREE (non-commercial, custom or unknown terms)</flag>
+	</use>
+</pkgmetadata>

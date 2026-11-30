@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<longdescription>Terkelsen&#x27;s Marimba by Lars Terkelsen, S Christian Collins. Marimba sampled in stereo with 3 velocity layers, every note sampled. Converted from the original GigaSampler version by S. Christian Collins www.schristiancollins.com</longdescription>
+	<upstream>
+		<remote-id type="github">sfzinstruments/Terkelsen.Marimba</remote-id>
+	</upstream>
+</pkgmetadata>

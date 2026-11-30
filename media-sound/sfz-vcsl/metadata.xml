@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<longdescription>Versilian Community Sample Library by Versilian Studios LLC. General-purpose sample library for a set of quality samples suitable for use in software and media of all kinds. Intended to be a broader expansion to the VSCO 2 CE sample set.</longdescription>
+	<upstream>
+		<remote-id type="github">sgossner/VCSL</remote-id>
+	</upstream>
+</pkgmetadata>

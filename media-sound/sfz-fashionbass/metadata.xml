@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<longdescription>Fashionbass by Karoryfer Samples. The bass sampled here looks odd with the shape which is a bit like a Rick bass that&#x27;s been flipped upside down and redrawn by a fashion designer, and the big mirror pickguard, but it&#x27;s pretty much a typical Jazz bass underneath all that.</longdescription>
+	<upstream>
+		<remote-id type="github">sfzinstruments/karoryfer.fashionbass</remote-id>
+	</upstream>
+</pkgmetadata>
