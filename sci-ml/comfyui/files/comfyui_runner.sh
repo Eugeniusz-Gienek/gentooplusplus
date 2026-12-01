@@ -8,6 +8,16 @@ export LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/opt/cuda/lib64/"
 export PKG_CONFIG_PATH="/opt/cuda/pkgconfig"
 export CUDA_HOME="/opt/cuda/"
 
+VENV_PYTHON="/opt/comfyui/venv/bin/python"
+SITE_PACKAGES=$("$VENV_PYTHON" -c "import site; print(site.getsitepackages()[0])")
+NVIDIA_LIBS=$(find "$SITE_PACKAGES/nvidia" -name "lib" -type d 2>/dev/null | paste -sd ":" -)
+
+if [ -n "$NVIDIA_LIBS" ]; then
+    export LD_LIBRARY_PATH="${NVIDIA_LIBS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+#export LD_LIBRARY_PATH=$(find /opt/comfyui/venv/lib/python3.13/site-packages/nvidia -name "lib" -type d | paste -sd ":" -):$LD_LIBRARY_PATH
+
 cd /opt/comfyui/
 
 if [ ! -f /opt/comfyui/package_version.txt ]; then

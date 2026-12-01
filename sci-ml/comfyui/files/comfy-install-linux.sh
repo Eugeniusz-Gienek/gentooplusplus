@@ -101,6 +101,7 @@ $python -s -m pip install -r requirements.txt
 if [ "$GPU_TYPE" == "nv" ]; then
     echo "Installing additional modules"
     $python -s -m pip install rembg onnxruntime matplotlib opencv-python-headless imageio-ffmpeg dill omegaconf ultralytics comfyui_frontend_package
+    $python -s -m pip install PyOpenGL-accelerate
 else
     if [ "$GPU_TYPE" != "amd" ] && [ "$GPU_TYPE" != "amd2" ] && [ "$GPU_TYPE" != "amd3" ]; then
         sed -i "s/os.environ\['HIP_VISIBLE_DEVICES'\] = str(devices)/os.environ['HIP_VISIBLE_DEVICES'] = '-1'/" "main.py"
