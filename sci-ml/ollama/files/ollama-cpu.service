@@ -1,16 +1,18 @@
 [Unit]
-Description=Ollama Service
+Description=Ollama Service (CPU only)
 After=network-online.target
 
 [Service]
 ExecStart=/usr/bin/ollama serve
 User=genai
 Group=genai
+Environment="HOME=/opt/genai"
+# hide every GPU backend: CUDA, ROCm and Vulkan
+Environment="CUDA_VISIBLE_DEVICES=-1"
+Environment="ROCR_VISIBLE_DEVICES=-1"
+Environment="OLLAMA_VULKAN=0"
 Restart=always
 RestartSec=3
-Environment="HOME=/opt/genai"
-Environment="CUDA_VISIBLE_DEVICES=-1"
-Environment="PATH=$PATH"
 
 [Install]
 WantedBy=default.target

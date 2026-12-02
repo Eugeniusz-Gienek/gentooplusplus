@@ -1,0 +1,18 @@
+# Settings for an extra Ollama instance: ollama@<name>.service
+# Copy to /etc/ollama/<name>.conf, adjust, then:
+#   systemctl enable --now ollama@<name>.service
+#
+# Every instance needs its own port (the default instance uses 11434)
+OLLAMA_HOST=127.0.0.1:11435
+#
+# Choose this instance's GPU(s) and hide the rest:
+#   NVIDIA (CUDA):  CUDA_VISIBLE_DEVICES=0      (-1 = none)
+#   AMD (ROCm):     ROCR_VISIBLE_DEVICES=0      (-1 = none)
+#   Vulkan:         GGML_VK_VISIBLE_DEVICES=1   (-1 = none, index as in `vulkaninfo --summary`)
+#   Vulkan, one vendor only (no index guessing), e.g. Intel:
+#                   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json
+#
+# Example: Intel Arc through Vulkan only
+CUDA_VISIBLE_DEVICES=-1
+ROCR_VISIBLE_DEVICES=-1
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json

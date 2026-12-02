@@ -6,10 +6,13 @@ After=network-online.target
 ExecStart=/usr/bin/ollama serve
 User=genai
 Group=genai
+# access to /dev/dri render nodes (Vulkan, ROCm)
+SupplementaryGroups=video render
+# lets the Vulkan backend read real free VRAM instead of estimating it
+AmbientCapabilities=CAP_PERFMON
+Environment="HOME=/opt/genai"
 Restart=always
 RestartSec=3
-Environment="HOME=/opt/genai"
-Environment="PATH=$PATH"
 
 [Install]
 WantedBy=default.target
