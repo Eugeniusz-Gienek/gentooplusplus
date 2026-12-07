@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Maintainer helper for gentooplusplus: add the newest Claude Desktop release
+# from Anthropic's apt repository as a new app-misc/claude-desktop ebuild.
+#
+# Trust chain: Anthropic's signing key (fingerprint pinned below, as published
+# at https://code.claude.com/docs/en/desktop-linux) -> signed Release file ->
+# SHA256 of the Packages index -> SHA256 of the .deb. Only a .deb that passes
+# every step is written into the Manifest.
+#
+# Run it from a git checkout of the repository (no root needed):
+#   scripts/claude-desktop-bump.sh [--check] [--prune]
+#     --check   only report the installed, repository and newest upstream versions
+#     --prune   remove older claude-desktop ebuilds after adding the new one
+# Then review, commit and push the changes in app-misc/claude-desktop.
+set -euo pipefail
+
+REPO_URL="https://downloads.claude.ai/claude-desktop/apt/stable"
+KEY_URL="https://downloads.claude.ai/claude-desktop/key.asc"
+KEY_FPR="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+ARCH="amd64"
+CP="app-misc/claude-desktop"
+
+prune=0 check_only=0
+for arg in "$@"; do
+	case "${arg}" in
+		--prune) prune=1 ;;
+		--check) check_only=1 ;;
+		*) echo "Unknown option: ${arg}" >&2; exit 2 ;;
+	esac
+done
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+for tool in curl gpg sha256sum portageq ebuild; do
+	command -v "${tool}" >/dev/null || die "'${tool}' is required"
+done
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+overlay=${OVERLAY:-$(dirname "${script_dir}")}
+pkgdir="${overlay}/${CP}"
+[[ -d ${pkgdir} ]] || die "package directory not found: ${pkgdir} (set OVERLAY=...)"
+
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+export GNUPGHOME="${work}/gnupg"
+mkdir -m 700 "${GNUPGHOME}"
+
+echo ">>> Verifying Anthropic's repository signature"
+curl -fsSL -o "${work}/key.asc" "${KEY_URL}"
+gpg --batch --quiet --import "${work}/key.asc" 2>/dev/null
+imported=$(gpg --batch --with-colons --fingerprint | awk -F: '/^fpr/{print $10; exit}')
+[[ ${imported} == "${KEY_FPR}" ]] || die "unexpected signing key fingerprint: ${imported}"
+
+curl -fsSL -o "${work}/Release" "${REPO_URL}/dists/stable/Release"
+curl -fsSL -o "${work}/Release.gpg" "${REPO_URL}/dists/stable/Release.gpg"
+gpg --batch --status-fd 1 --verify "${work}/Release.gpg" "${work}/Release" 2>/dev/null \
+	| grep -q "^\[GNUPG:\] VALIDSIG ${KEY_FPR} " || die "Release signature is not valid"
+
+curl -fsSL -o "${work}/Packages" "${REPO_URL}/dists/stable/main/binary-${ARCH}/Packages"
+want_idx=$(awk -v f="main/binary-${ARCH}/Packages" '
+	/^SHA256:/ { in_sha = 1; next }
+	/^[A-Za-z0-9-]+:/ { in_sha = 0 }
+	in_sha && $3 == f { print $1; exit }' "${work}/Release")
+got_idx=$(sha256sum "${work}/Packages" | cut -d' ' -f1)
+[[ -n ${want_idx} && ${want_idx} == "${got_idx}" ]] || die "Packages index checksum mismatch"
+
+latest=$(awk '/^Version:/{print $2}' "${work}/Packages" | sort -V | tail -n1)
+[[ ${latest} =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "unexpected upstream version format: '${latest}'"
+want_deb=$(awk -v v="${latest}" '
+	/^$/ { cur = "" }
+	$1 == "Version:" { cur = $2 }
+	cur == v && $1 == "SHA256:" { print $2; exit }' "${work}/Packages")
+[[ -n ${want_deb} ]] || die "no SHA256 for ${latest} in the index"
+
+current=$(find "${pkgdir}" -maxdepth 1 -name 'claude-desktop-*.ebuild' -printf '%f\n' \
+	| sed 's/^claude-desktop-//; s/\.ebuild$//' | sort -V | tail -n1)
+installed=$(portageq best_version / "${CP}" 2>/dev/null | sed 's|.*/claude-desktop-||') || true
+echo "    installed: ${installed:-none}   repository: ${current:-none}   upstream: ${latest}"
+
+(( check_only )) && exit 0
+if [[ ${current} == "${latest}" ]]; then
+	echo ">>> The repository already has the newest version (${latest})."
+	exit 0
+fi
+[[ -n ${current} ]] || die "no existing ebuild to copy from in ${pkgdir}"
+
+# The Manifest is generated against a private DISTDIR, so no root is needed;
+# existing DIST entries of older versions are kept as they are.
+deb="claude-desktop_${latest}_${ARCH}.deb"
+mkdir -p "${work}/distfiles"
+echo ">>> Downloading ${deb}"
+curl -fL --progress-bar -o "${work}/distfiles/${deb}" "${REPO_URL}/pool/main/c/claude-desktop/${deb}"
+got_deb=$(sha256sum "${work}/distfiles/${deb}" | cut -d' ' -f1)
+[[ ${got_deb} == "${want_deb}" ]] || die ".deb checksum mismatch (want ${want_deb}, got ${got_deb})"
+
+echo ">>> Creating claude-desktop-${latest}.ebuild"
+cp "${pkgdir}/claude-desktop-${current}.ebuild" "${pkgdir}/claude-desktop-${latest}.ebuild"
+if (( prune )); then
+	find "${pkgdir}" -maxdepth 1 -name 'claude-desktop-*.ebuild' \
+		! -name "claude-desktop-${latest}.ebuild" -delete
+fi
+DISTDIR="${work}/distfiles" ebuild "${pkgdir}/claude-desktop-${latest}.ebuild" manifest >/dev/null
+
+# Keep the verified .deb for a local emerge on this machine, if possible.
+distdir=$(portageq distdir 2>/dev/null) || distdir=""
+if [[ -n ${distdir} && -w ${distdir} ]]; then
+	cp "${work}/distfiles/${deb}" "${distdir}/${deb}"
+fi
+
+cat <<EOF
+>>> Done. Review and publish:
+    cd "${overlay}"
+    git add ${CP}
+    git commit -m "${CP}: add ${latest}"
+    git push
+EOF

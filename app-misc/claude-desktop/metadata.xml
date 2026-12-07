@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>donotspamme@example.com</email>
+		<name>eugeniusz-gienek</name>
+		<description>If wannah reach - use Github issues system please.</description>
+	</maintainer>
+	<longdescription lang="en">
+		Anthropic's official Claude desktop app for Linux (beta), repackaged
+		unmodified from the .deb published in Anthropic's apt repository.
+		Provides Chat, Cowork and Claude Code. Cowork executes its local agent
+		inside a KVM microVM driven by qemu-system-x86_64, virtiofsd and OVMF
+		firmware. Gentoo is not an officially supported platform for the app.
+	</longdescription>
+	<use>
+		<flag name="appindicator">Pull in <pkg>dev-libs/libayatana-appindicator</pkg>
+			for the StatusNotifier tray icon</flag>
+		<flag name="cowork">Pull in the KVM/QEMU stack (qemu, virtiofsd, OVMF
+			firmware) required by Cowork, install the /usr/share/OVMF compatibility
+			symlinks it probes, and load vhost_vsock at boot</flag>
+		<flag name="gnome">Install the GNOME Shell search provider (needs
+			<pkg>dev-libs/gjs</pkg>)</flag>
+		<flag name="keyring">Pull in a Secret Service keyring
+			(<pkg>gnome-base/gnome-keyring</pkg> or <pkg>kde-frameworks/kwallet</pkg>)
+			so the sign-in is remembered between launches</flag>
+		<flag name="sandbox">Pull in <pkg>sys-apps/bubblewrap</pkg> and
+			<pkg>net-misc/socat</pkg> for sandboxed command execution in Claude Code</flag>
+	</use>
+</pkgmetadata>
