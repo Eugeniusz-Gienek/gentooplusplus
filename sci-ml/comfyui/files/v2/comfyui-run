@@ -137,10 +137,20 @@ flag_table=(
 	"ENABLE_MANAGER --enable-manager bool"
 	"DISABLE_MANAGER_UI --disable-manager-ui bool"
 	"ENABLE_MANAGER_LEGACY_UI --enable-manager-legacy-ui bool"
+	"MAX_CONCURRENT_WORKFLOWS --max-concurrent-workflows val"
+	# dropped upstream, kept so old env.conf files get a warning, not a crash
+	"DIRECTML --directml val"
+	"DISABLE_IPEX_OPTIMIZE --disable-ipex-optimize bool"
+	"NORMALVRAM --normalvram bool"
 )
 
-# Settings whose flags ComfyUI dropped. Passing them would stop it from starting.
-removed_settings=( DIRECTML DISABLE_IPEX_OPTIMIZE NORMALVRAM )
+# ComfyUI refuses to start on a flag it doesn't know, and upstream adds and
+# drops flags between releases. So ask the installed version, not a list.
+cli_args="${CU_CODE_DIR}/comfy/cli_args.py"
+flag_known() {
+	[[ -r ${cli_args} ]] || return 0
+	grep -qF -- "\"$1\"" "${cli_args}"
+}
 
 args=( --base-directory "${CU_BASE}" )
 
@@ -155,6 +165,13 @@ for entry in "${flag_table[@]}"; do
 	var="COMFYUI_${key}"
 	value=${!var-}
 	cu_hasval "${value}" || continue
+	if [[ ${kind} == bool || ${kind} == optval ]]; then
+		cu_truthy "${value}" || continue
+	fi
+	if ! flag_known "${flag}"; then
+		cu_warn "${var} is ignored: this ComfyUI version has no ${flag}."
+		continue
+	fi
 	case ${kind} in
 		bool)
 			cu_truthy "${value}" && args+=( "${flag}" )
@@ -183,11 +200,6 @@ if cu_hasval "${COMFYUI_CUDA_MALLOC:-}"; then
 		args+=( --disable-cuda-malloc )
 	fi
 fi
-
-for key in "${removed_settings[@]}"; do
-	var="COMFYUI_${key}"
-	cu_hasval "${!var-}" && cu_warn "COMFYUI_${key} is ignored: ComfyUI no longer has that option."
-done
 
 # What used to be patched into main.py / comfy/cli_args.py after install
 if [[ ${CU_BACKEND} == cpu ]] && ! cu_truthy "${COMFYUI_CPU_ONLY:-}"; then
