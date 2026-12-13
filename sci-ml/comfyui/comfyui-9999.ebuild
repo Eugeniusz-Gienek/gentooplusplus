@@ -1,272 +1,269 @@
-# Copyright 1999-2022 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-DISTUTILS_USE_PEP517=setuptools
-PYTHON_COMPAT=( python3_{10..14} )
+PYTHON_COMPAT=( python3_{12..14} )
+PYTHON_REQ_USE="ensurepip(+),sqlite(+)"
 
-inherit systemd desktop xdg-utils python-single-r1
+inherit desktop python-single-r1 systemd xdg
 
-DESCRIPTION="ComfyUI - The most powerful and modular diffusion model GUI, api and backend with a graph/nodes interface."
-HOMEPAGE="https://github.com/comfyanonymous/ComfyUI"
-LICENSE="GPL-3.0"
-SLOT="0"
+MY_P="ComfyUI-${PV}"
 
-IUSE="
-systemd
-desktop
-nvidia
-amd
-intel
-ipex
-cpu
-rdna2
-rdna3
-amd_mae
-python_single_target_python3_10
-python_single_target_python3_11
-python_single_target_python3_12
-python_single_target_python3_13
-python_single_target_python3_14
+DESCRIPTION="The most powerful and modular diffusion model GUI, API and backend with a graph/nodes interface"
+HOMEPAGE="
+	https://www.comfy.org/
+	https://github.com/Comfy-Org/ComfyUI
 "
-
-REQUIRED_USE="^^ ( python_single_target_python3_10 python_single_target_python3_11 python_single_target_python3_12 python_single_target_python3_13 python_single_target_python3_14 )
-^^ ( nvidia amd intel ipex cpu )
-rdna2? ( amd )
-rdna3? ( amd )
-"
-
-BEPEND="virtual/pkgconfig"
-
-RDEPEND="\
-    acct-user/genai\
-    acct-group/genai\
-"
-
-# dev-libs/cudnn ?
-DEPEND="\
-    ${RDEPEND}\
-    dev-python/virtualenv\
-    dev-vcs/git\
-    net-misc/curl\
-    net-misc/wget\
-    nvidia? ( >=dev-util/nvidia-cuda-toolkit-12.8.0 dev-libs/cudnn x11-drivers/nvidia-drivers )\
-"
-
-DISTUTILS_IN_SOURCE_BUILD=
-
-INSTALL_DIR="/opt/comfyui/"
-CONFIG_DIR="/etc/comfyui"
-
-COMFYUI_REPO="https://github.com/comfyanonymous/ComfyUI.git"
-
 if [[ ${PV} == 9999 ]]; then
 	inherit git-r3
-	EGIT_REPO_URI="https://github.com/comfyanonymous/ComfyUI.git"
-	EGIT_BRANCH="master"
-	SRC_URI=""
-	KEYWORDS=""
-    MY_PV=${PV//_}
-    #MY_P=${PN}-${MY_PV}
-    MY_PN="comfyui"
-    MY_P=${MY_PN}-${MY_PV}
-    MY_PN="ComfyUI"
-    S="${WORKDIR}"
+	EGIT_REPO_URI="https://github.com/Comfy-Org/ComfyUI.git"
 else
-    MY_PV="${PV//_}"
-    MY_PN="ComfyUI"
-    MY_P=${MY_PN}-${MY_PV}
-    SRC_URI="https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/v${PV}.tar.gz -> ${MY_P}.gh.tar.gz"
-	KEYWORDS="~amd64 ~arm ~arm64 ~x86"
-    S="${WORKDIR}/"
+	SRC_URI="https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v${PV}.tar.gz -> ${MY_P}.gh.tar.gz"
+	S="${WORKDIR}/${MY_P}"
+	KEYWORDS="~amd64 ~arm64"
 fi
 
+LICENSE="GPL-3"
+SLOT="0"
+
+# The GPU flags pick the backend of the "default" instance. More instances,
+# with any backend or Python version, are added with comfyui-instance.
+IUSE="amd amd_mae cpu desktop intel ipex nvidia rdna2 rdna3 systemd"
+REQUIRED_USE="
+	${PYTHON_REQUIRED_USE}
+	^^ ( nvidia amd intel ipex cpu )
+	rdna2? ( amd )
+	rdna3? ( amd )
+"
+
+# torch and friends come from pip into venvs under /opt/comfyui/venvs,
+# built in pkg_postinst (there are no usable torch builds in ::gentoo).
+RDEPEND="
+	${PYTHON_DEPS}
+	acct-group/genai
+	acct-user/genai
+	dev-vcs/git
+	net-misc/curl
+	net-misc/wget
+	sys-apps/util-linux
+	nvidia? (
+		>=dev-util/nvidia-cuda-toolkit-12.8.0
+		dev-libs/cudnn
+		x11-drivers/nvidia-drivers
+	)
+"
+# for fowners in src_install
+DEPEND="
+	acct-group/genai
+	acct-user/genai
+"
+
+COMFYUI_DATA="/opt/comfyui"
 
 src_prepare() {
-    default
+	default
+	# repo, CI and test bits that have no business on a live system
+	find . -mindepth 1 -maxdepth 1 -name '.*' -exec rm -rf {} + || die
+	rm -rf tests tests-unit || die
 }
 
 src_install() {
-    die() { echo "$*" 1>&2 ; exit 1; }
-    mkdir -p "${D}${INSTALL_DIR}"
-    mkdir -p "${D}${CONFIG_DIR}"
-    if use desktop; then
-        mkdir -p "${D}/usr/share/applications/"
-    fi
-    cp -R -f "${WORKDIR}/${MY_P}/." "${D}${INSTALL_DIR}" || die "Install failed!"
-    chown -R genai:genai "${D}${INSTALL_DIR}"
-        if use desktop; then
-        insinto /usr/share/applications
-        doicon -s 256 "${FILESDIR}/comfyui-web-256.png"
-        doins "${FILESDIR}/comfyui.desktop"
-    fi
-    cp -f "${FILESDIR}/comfyui_runner.sh" "${D}${INSTALL_DIR}"
-    if ! use nvidia; then
-        #export CUDA_VISIBLE_DEVICES=-1
-        sed -i 's/#export CUDA_VISIBLE_DEVICES/export CUDA_VISIBLE_DEVICES/' "${D}${INSTALL_DIR}/comfyui_runner.sh"
-    fi
-    if use cpu; then
-        sed -i 's/___default_args___/ --cpu/' "${D}${INSTALL_DIR}/comfyui_runner.sh"
-    else
-        sed -i 's/___default_args___//' "${D}${INSTALL_DIR}/comfyui_runner.sh"
-    fi
-    PYTHON_EXECUTABLE="python3.12"
-    if use python_single_target_python3_13; then
-        PYTHON_EXECUTABLE="python3.13"
-    fi
-    if use python_single_target_python3_14; then
-        PYTHON_EXECUTABLE="python3.14"
-    fi
-    if use python_single_target_python3_12; then
-        PYTHON_EXECUTABLE="python3.12"
-    fi
-    if use python_single_target_python3_11; then
-        PYTHON_EXECUTABLE="python3.11"
-    fi
-    if use python_single_target_python3_10; then
-        PYTHON_EXECUTABLE="python3.10"
-    fi
-    sed -i "s/__python/${PYTHON_EXECUTABLE}/" "${D}${INSTALL_DIR}/comfyui_runner.sh"
-    chmod +x "${D}${INSTALL_DIR}/comfyui_runner.sh"
+	# Code: read-only, owned by root. Nothing edits it after install any more.
+	insinto /usr/share/comfyui
+	doins -r .
+	python_optimize "${ED}"/usr/share/comfyui
 
-    cp -f "${FILESDIR}/comfy-install-linux.sh" "${D}${INSTALL_DIR}/comfy-install-linux.sh"
-    chmod +x "${D}${INSTALL_DIR}/comfy-install-linux.sh"
-    
-    echo "${PV}-${RANDOM}" > "${D}${INSTALL_DIR}package_version.txt"
-    dosym "${EROOT}${INSTALL_DIR}comfyui_runner.sh" "usr/bin/comfyui-web"
-    
-    einfo "Example configurations will be stored here: \"${EROOT}${CONFIG_DIR}\"."
-    cp -f "${FILESDIR}/env.conf.example" "${D}${CONFIG_DIR}/env.conf.example"
-    cd "${D}"
-    if use systemd; then
-        systemd_newunit "${FILESDIR}"/comfyui.service comfyui.service
-    fi
-    cd "${D}${INSTALL_DIR}"
-    rm -rf .ci
-    rm -rf .github
-    rm -f .gitattributes
-    rm -f .gitignore
-    chown -R genai:genai "${D}${INSTALL_DIR}"
+	# Data root, same paths as before 0.46.3-r1, so nothing has to move.
+	# It is the base directory of the default instance.
+	insinto "${COMFYUI_DATA}"
+	doins -r models input output custom_nodes
+	keepdir "${COMFYUI_DATA}"/{user,venvs,instances}
+	fowners -R genai:genai "${COMFYUI_DATA}"
+
+	# Backend and Python of the default instance, from USE flags
+	local backend
+	if use nvidia; then
+		backend=nv
+	elif use amd; then
+		backend=amd
+		use rdna2 && backend=amd2
+		use rdna3 && backend=amd3
+	elif use intel; then
+		backend=intel
+	elif use ipex; then
+		backend=ipex
+	else
+		backend=cpu
+	fi
+	cat > "${T}"/default-instance.env <<-EOF || die
+		# Generated by ${CATEGORY}/${PF} from its USE flags, do not edit.
+		# Override in /etc/comfyui/env.conf instead.
+		COMFYUI_BACKEND="${backend}"
+		COMFYUI_PYTHON="${EPYTHON}"
+		COMFYUI_AMD_MAE="$(usex amd_mae yes no)"
+	EOF
+	echo "${PVR}" > "${T}"/package-version || die
+
+	insinto /usr/libexec/comfyui
+	doins "${FILESDIR}"/v2/common.sh "${T}"/default-instance.env "${T}"/package-version
+	exeinto /usr/libexec/comfyui
+	doexe "${FILESDIR}"/v2/comfyui-run
+
+	dobin "${FILESDIR}"/v2/comfyui-web "${FILESDIR}"/v2/comfyui-instance
+
+	insinto /etc/comfyui
+	doins "${FILESDIR}"/v2/env.conf.example
+	keepdir /etc/comfyui/instances
+
+	if use systemd; then
+		systemd_dounit "${FILESDIR}"/v2/comfyui.service
+		systemd_newunit "${FILESDIR}"/v2/comfyui-template.service 'comfyui@.service'
+	fi
+
+	if use desktop; then
+		domenu "${FILESDIR}"/comfyui.desktop
+		doicon -s 256 "${FILESDIR}"/comfyui-web-256.png
+	fi
+}
+
+pkg_preinst() {
+	xdg_pkg_preinst
+
+	# Note which ComfyUI services run right now and stop them, pip is about
+	# to replace packages under their feet. They are started again in
+	# pkg_postinst. Versions before 0.46.3-r1 also disable comfyui.service in
+	# their pkg_prerm (which runs between our preinst and postinst), so
+	# remember whether it is enabled too.
+	COMFYUI_ACTIVE_UNITS=
+	COMFYUI_DEFAULT_ENABLED=
+	# the old layout's runner is still there at this point (unmerged later)
+	COMFYUI_FROM_LEGACY=
+	[[ -e ${EROOT}${COMFYUI_DATA}/comfyui_runner.sh ]] && COMFYUI_FROM_LEGACY=1
+
+	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+		COMFYUI_ACTIVE_UNITS=$(systemctl list-units --plain --no-legend --state=active \
+			'comfyui.service' 'comfyui@*.service' 2>/dev/null | awk '{print $1}' | xargs)
+		systemctl -q is-enabled comfyui.service 2>/dev/null && COMFYUI_DEFAULT_ENABLED=1
+		if [[ -n ${COMFYUI_ACTIVE_UNITS} ]]; then
+			einfo "Stopping ${COMFYUI_ACTIVE_UNITS} for the upgrade, will start again afterwards."
+			systemctl stop ${COMFYUI_ACTIVE_UNITS}
+		fi
+	fi
+}
+
+_comfyui_legacy_cleanup() {
+	local root="${EROOT}${COMFYUI_DATA}" f
+
+	# Before 0.46.3-r1 the code lived in /opt/comfyui and pkg_postinst edited
+	# some of it in place. Portage keeps modified files on unmerge, so those
+	# stay behind. The code is in /usr/share/comfyui now: they are clutter.
+	for f in main.py comfy/cli_args.py configured package_version.txt; do
+		if [[ -f ${root}/${f} && ! -L ${root}/${f} ]]; then
+			rm -f "${root}/${f}" && einfo "Removed leftover ${root}/${f}"
+		fi
+	done
+	[[ -d ${root}/comfy ]] && find "${root}/comfy" -depth -type d -empty -delete
+
+	# The old single venv (the old pkg_prerm normally removes it already)
+	if [[ -f ${root}/venv/pyvenv.cfg ]]; then
+		einfo "Removing the old environment ${root}/venv"
+		rm -rf "${root}/venv"
+	fi
 }
 
 pkg_postinst() {
-    pkg_config
+	xdg_pkg_postinst
+
+	if [[ -n ${ROOT} ]]; then
+		ewarn "ROOT is set, so the Python environments were not built."
+		ewarn "Run 'comfyui-instance sync' inside the target system."
+		return
+	fi
+
+	_comfyui_legacy_cleanup
+	systemd_is_booted && systemctl daemon-reload
+
+	local g
+	for g in video render; do
+		if ! id -nG genai 2>/dev/null | grep -qw "${g}"; then
+			ewarn "User genai is not in the ${g} group, the GPU may be invisible to it:"
+			ewarn "  gpasswd -a genai ${g}"
+		fi
+	done
+
+	einfo "Building/updating the Python environments of all ComfyUI instances."
+	einfo "A fresh environment downloads several GB (torch), so this can take a while."
+	if ! "${EROOT}"/usr/bin/comfyui-instance sync; then
+		ewarn "Some environments could not be built, see above."
+		ewarn "Fix the cause, then run: comfyui-instance sync"
+	fi
+
+	if [[ -n ${COMFYUI_DEFAULT_ENABLED} ]]; then
+		systemctl -q enable comfyui.service
+	fi
+	if [[ -n ${COMFYUI_ACTIVE_UNITS} ]]; then
+		einfo "Starting ${COMFYUI_ACTIVE_UNITS} again."
+		systemctl --no-block start ${COMFYUI_ACTIVE_UNITS} || ewarn "Could not start ${COMFYUI_ACTIVE_UNITS}, see journalctl."
+	fi
+
+	if [[ -z ${REPLACING_VERSIONS} || -n ${COMFYUI_FROM_LEGACY} ]]; then
+		elog "ComfyUI layout:"
+		elog "  /usr/share/comfyui       code (read-only)"
+		elog "  ${COMFYUI_DATA}             models, custom_nodes, input, output, user of the"
+		elog "                           default instance (same place as before, nothing moved)"
+		elog "  ${COMFYUI_DATA}/venvs       Python environments, one per backend + Python version"
+		elog "  /etc/comfyui/env.conf    settings of the default instance (see env.conf.example)"
+		elog ""
+		elog "Run the default instance with:  systemctl enable --now comfyui.service"
+		elog "                            or: comfyui-web  (as root or genai)"
+		elog ""
+		elog "More instances (another GPU, backend or Python version) share ${COMFYUI_DATA}/models:"
+		elog "  comfyui-instance create gpu1 --backend nv --device 1"
+		elog "  systemctl enable --now comfyui@gpu1.service"
+		elog "See: comfyui-instance help"
+		if use nvidia; then
+			elog ""
+			elog "torch is installed from the cu130 index, which needs nvidia-drivers 580 or newer."
+			elog "For older drivers set COMFYUI_TORCH_INDEX in env.conf and run"
+			elog "  comfyui-instance build default --upgrade-torch"
+		fi
+	fi
+	if [[ -n ${COMFYUI_FROM_LEGACY} ]]; then
+		elog ""
+		elog "Upgrading from the old layout: ignore the old version's warnings above about"
+		elog "${COMFYUI_DATA} not being removed, that is where your data stays."
+	fi
 }
 
 pkg_config() {
-    die() { echo "$*" 1>&2 ; exit 1; }
-    cd "${EROOT}${INSTALL_DIR}"
-    CHECK_GENAI_UPTODATE=$(groups genai | grep video)
-    if [[ -z "${CHECK_GENAI_UPTODATE}" ]]; then
-        ewarn ""
-        ewarn ""
-        ewarn "!!! Please add user genai to group video: \"sudo gpasswd -a genai video\" !!!"
-        ewarn "ComfyUI most probably won't install properly due to this issue, so it is recommended to add user as mentioned above to a group and then re-run installation again."
-        ewarn ""
-        ewarn ""
-    fi
-    elog "Installing ComfyUI..."
-    GPU_TYPE=""
-    if use amd; then
-        GPU_TYPE="amd"
-        if use rdna2; then
-            GPU_TYPE="amd2"
-        fi
-        if use rdna3; then
-            GPU_TYPE="amd3"
-        fi
-    fi
-    if use nvidia; then
-        GPU_TYPE="nv"
-    fi
-    if use intel; then
-        GPU_TYPE="intel"
-    fi
-    if use ipex; then
-        GPU_TYPE="ipex"
-    fi
-    if use cpu; then
-        GPU_TYPE="cpu"
-    fi
-    PYTHON_EXECUTABLE="python3.12"
-    if use python_single_target_python3_13; then
-        PYTHON_EXECUTABLE="python3.13"
-    fi
-    if use python_single_target_python3_14; then
-        PYTHON_EXECUTABLE="python3.14"
-    fi
-    if use python_single_target_python3_12; then
-        PYTHON_EXECUTABLE="python3.12"
-    fi
-    if use python_single_target_python3_11; then
-        PYTHON_EXECUTABLE="python3.11"
-    fi
-    if use python_single_target_python3_10; then
-        PYTHON_EXECUTABLE="python3.10"
-    fi
-    sudo -u genai ./comfy-install-linux.sh "${GPU_TYPE}" "${PYTHON_EXECUTABLE}"
-    if use amd_mae; then
-        sed -i "/import os/a os.environ\['TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL'\] = '1'" "./main.py"
-        echo "args.use_pytorch_cross_attention = True
-" >> ./comfy/cli_args.py
-    fi
-    elog "Finished installing ComfyUI."
-    if use desktop; then
-        elog "Registering desktop application."
-        update-desktop-database /usr/share/applications
-        update-mime-database /usr/share/mime
-        xdg_icon_cache_update
-        elog "Registering desktop application done."
-    fi
-	elog "ComfyUI Web App was installed into a virtualenv built into ${EROOT}${INSTALL_DIR}"
-	elog ""
-	elog "It is run by the user and group genai/genai."
-	elog "It may install quite a few dependencies on a first run - expect it to take some time."
-	elog "In order to run, please"
-	if use systemd; then
-	    elog "enable and run the comfyui.service systemd service ( e.g. sudo systemctl enable --now comfyui.service )."
-	    elog "Alternatively, you may"
-	fi
-	elog "run using a user \"genai\" the bash script ${EROOT}/usr/bin/comfyui-web ( e.g. sudo -u genai ${EROOT}/usr/bin/comfyui-web )."
-	elog ""
-	elog "Hope it works. Enjoy!"
-	if use systemd; then
-        systemctl daemon-reload
-	fi
+	einfo "Rebuilding the default instance's environment from scratch."
+	"${EROOT}"/usr/bin/comfyui-instance build default --clean || die
+	einfo "Other instances: comfyui-instance build <name> --clean"
 }
 
 pkg_prerm() {
-    if use systemd; then
-        einfo "Stopping systemd services."
-        systemctl daemon-reload
-        systemctl stop comfyui.service
-        systemctl disable comfyui.service
-    fi
-    cd "${EROOT}${INSTALL_DIR}"
-    rm -f configured
-    rm -rf venv
-    find . -type d -name __pycache__ -prune -exec rm -rf {}  \;
+	# Only on real removal. Upgrades must not disable services or throw the
+	# environments away (what made every upgrade before 0.46.3-r1 rebuild
+	# from scratch and leave comfyui.service disabled).
+	[[ -n ${REPLACED_BY_VERSION} ]] && return 0
+
+	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+		einfo "Stopping and disabling ComfyUI services."
+		systemctl stop comfyui.service 'comfyui@*.service' 2>/dev/null
+		systemctl disable comfyui.service 'comfyui@.service' 2>/dev/null
+	fi
+	if [[ -d ${EROOT}${COMFYUI_DATA}/venvs ]]; then
+		einfo "Removing the Python environments in ${EROOT}${COMFYUI_DATA}/venvs (they can be rebuilt)."
+		find "${EROOT}${COMFYUI_DATA}"/venvs -mindepth 1 -maxdepth 1 ! -name '.keep*' -exec rm -rf {} +
+	fi
 }
 
 pkg_postrm() {
-    if use desktop; then
-	    xdg_icon_cache_update
-	fi
-    if use systemd; then
-        einfo "Restarting systemd daemon."
-        systemctl daemon-reload
-    fi
-    if [[ -d "${EROOT}${INSTALL_DIR}" ]]; then
-        ewarn ""
-        ewarn "The directory \"${EROOT}${INSTALL_DIR}\" was not completely removed."
-        ewarn "If that is not the expected behaviour, please remove it manually."
-        ewarn ""
-    fi
-    if [[ -d "${EROOT}${CONFIG_DIR}" ]]; then
-        ewarn ""
-        ewarn "The uninstall action did not remove the configuration files."
-        ewarn "They were left intact here: \"${EROOT}${CONFIG_DIR}\""
-        ewarn ""
-    fi
+	xdg_pkg_postrm
+	[[ -n ${REPLACED_BY_VERSION} ]] && return 0
+
+	[[ -z ${ROOT} ]] && systemd_is_booted && systemctl daemon-reload
+	elog "Models, outputs, custom nodes and instance data were left in ${EROOT}${COMFYUI_DATA},"
+	elog "configuration in ${EROOT}/etc/comfyui. Remove them by hand if you want them gone."
 }

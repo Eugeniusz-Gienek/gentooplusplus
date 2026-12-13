@@ -1,0 +1,16 @@
+[Unit]
+Description=ComfyUI instance %i (/etc/comfyui/instances/%i.conf)
+After=network-online.target
+# "default" is comfyui.service; this also stops typos from looping
+ConditionPathExists=/etc/comfyui/instances/%i.conf
+
+[Service]
+Type=simple
+User=genai
+Group=genai
+ExecStart=/usr/libexec/comfyui/comfyui-run %i
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

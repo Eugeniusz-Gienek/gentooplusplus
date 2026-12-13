@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs the default ComfyUI instance (same as comfyui.service does).
+# Extra arguments are passed on to ComfyUI.
+exec "${CU_LIBEXEC_DIR:-/usr/libexec/comfyui}/comfyui-run" default "$@"

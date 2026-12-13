@@ -1,37 +1,40 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE pkgmetadata SYSTEM "http://www.gentoo.org/dtd/metadata.dtd">
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
 <pkgmetadata>
 	<maintainer type="person">
 		<email>donotspamme@example.com</email>
 		<name>eugeniusz-gienek</name>
 		<description>If wannah reach - use Github issues system please.</description>
 	</maintainer>
+	<longdescription>
+		Since 0.46.3-r1 the code lives read-only in /usr/share/comfyui, while /opt/comfyui
+		stays the data root (models, custom_nodes, input, output, user) of the "default"
+		instance, configured in /etc/comfyui/env.conf and run by comfyui.service. More
+		instances, for another GPU, backend or Python version, are added with
+		comfyui-instance and run as comfyui@NAME.service. They share /opt/comfyui/models
+		and, when backend and Python match, one venv under /opt/comfyui/venvs.
+	</longdescription>
 	<stabilize-allarches/>
 	<upstream>
-		<remote-id type="github">comfyanonymous/ComfyUI</remote-id>
+		<remote-id type="github">Comfy-Org/ComfyUI</remote-id>
 	</upstream>
 	<use>
-		<flag name="nvidia">build for NVidia GPU, cuda-based</flag>
-		<flag name="amd">build for AMD GPU, ROCM-based</flag>
-		<flag name="amd_mae">enable experimental memory efficient attention on some AMD GPUs</flag>
-		<flag name="rdna2">build for AMD GPU (together with amd flag), for 6700, 6600 and maybe other RDNA2 or older</flag>
-		<flag name="rdna3">build for AMD GPU (together with amd flag), for AMD 7600 and maybe other RDNA3 cards</flag>
-		<flag name="cpu">build for CPU-generation only</flag>
-		<flag name="intel">build for Intel GPU (XPU)
-            Compatible Hardware ( https://docs.pytorch.org/docs/main/notes/get_start_xpu.html ):
-            Intel® Arc A-Series Graphics (CodeName: Alchemist);
-            Intel® Arc B-Series Graphics (CodeName: Battlemage);
-            Intel® Core™ Ultra Processors with Intel® Arc™ Graphics (CodeName: Meteor Lake-H);
-            Intel® Core™ Ultra Desktop Processors (Series 2) with Intel® Arc™ Graphics (CodeName: Lunar Lake);
-            Intel® Core™ Ultra Mobile Processors (Series 2) with Intel® Arc™ Graphics (CodeName: Arrow Lake-H);
-            Intel® Data Center GPU Max Series (CodeName: Ponte Vecchio)</flag>
-		<flag name="ipex">build for Intel GPU (IPEX)
-		    Compatible Hardware:
-            Intel® Arc™ A-Series Graphics (Intel® Arc™ A770 [Verified], Intel® Arc™ A750, Intel® Arc™ A580, Intel® Arc™ A770M, Intel® Arc™ A730M, Intel® Arc™ A550M);
-		    Intel® Arc™ B-Series Graphics (Intel® Arc™ B580 [Verified], Intel® Arc™ B570);
-            Intel® Data Center GPU Max Series [Verified];
-            For GPUs newer than Intel® Core™ Ultra Processors with Intel® Arc™ Graphics (Meteor Lake) or Intel® Arc™ A-Series Graphics that aren't listed, please check the AOT documentation ( https://www.intel.com/content/www/us/en/docs/dpcpp-cpp-compiler/developer-guide-reference/2025-0/ahead-of-time-compilation.html ) to see if it is supported. If so, follow instructions in the source section above to compile from source.</flag>
-		<flag name="systemd">Create a systemd service "comfyui.service"</flag>
+		<flag name="nvidia">Default instance uses NVidia GPUs (CUDA)</flag>
+		<flag name="amd">Default instance uses AMD GPUs (ROCm)</flag>
+		<flag name="amd_mae">Use PyTorch cross attention on AMD (experimental memory efficient attention)</flag>
+		<flag name="rdna2">AMD RDNA2 or older (6700, 6600...), sets HSA_OVERRIDE_GFX_VERSION=10.3.0, together with the amd flag</flag>
+		<flag name="rdna3">AMD RDNA3 (7600...), sets HSA_OVERRIDE_GFX_VERSION=11.0.0, together with the amd flag</flag>
+		<flag name="cpu">Default instance runs on the CPU only</flag>
+		<flag name="intel">Default instance uses Intel GPUs through native torch XPU
+			( https://docs.pytorch.org/docs/main/notes/get_start_xpu.html ):
+			Intel Arc A-Series (Alchemist), Arc B-Series (Battlemage),
+			Core Ultra with Arc Graphics (Meteor Lake-H, Lunar Lake, Arrow Lake-H),
+			Data Center GPU Max (Ponte Vecchio)</flag>
+		<flag name="ipex">Default instance uses Intel GPUs through Intel Extension for PyTorch 2.8
+			(its last release, wheels only up to Python 3.13): Arc A-Series (A770 verified, A750, A580,
+			A770M, A730M, A550M), Arc B-Series (B580 verified, B570), Data Center GPU Max.
+			Prefer the intel flag unless you need IPEX.</flag>
+		<flag name="systemd">Install comfyui.service (default instance) and comfyui@.service (other instances)</flag>
 		<flag name="desktop">Create a "desktop" file (browser launcher) and add an icon.</flag>
 	</use>
 </pkgmetadata>

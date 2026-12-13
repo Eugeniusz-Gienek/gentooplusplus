@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# Manages ComfyUI instances and their Python environments.
+# Part of sci-ml/comfyui from the gentooplusplus overlay.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "${CU_LIBEXEC_DIR:-/usr/libexec/comfyui}/common.sh"
+
+CU_SELF=$(readlink -f "${BASH_SOURCE[0]}")
+
+usage() {
+	cat <<-EOF
+	Usage: comfyui-instance <command> [arguments]
+
+	  list                      show all instances
+	  show <name>               show an instance's settings and command line
+	  create <name> [options]   add an instance and build its environment
+	      --backend B           nv, amd, amd2, amd3, intel, ipex or cpu
+	                            (default: the default instance's backend)
+	      --python P            interpreter, e.g. python3.13
+	                            (default: the default instance's Python)
+	      --port N              listen port (default: first free one from 8189)
+	      --listen IP           listen address (default: 127.0.0.1)
+	      --device D            GPU index: --cuda-device for nv/amd,
+	                            level_zero:D for intel/ipex
+	      --own-models          own models folder instead of sharing
+	                            ${CU_DATA_ROOT}/models
+	      --no-build            only write the config
+	  build <name> [--clean] [--upgrade-torch]
+	                            create or update the instance's environment
+	  sync                      update every environment (runs after upgrades)
+	  remove <name> [--purge]   delete an instance's config; --purge also
+	                            deletes its folder under ${CU_INSTANCES_DIR}
+
+	Instances that share backend and Python share one environment in
+	${CU_VENVS_DIR}. The "default" instance is configured in
+	${CU_CONF_DIR}/env.conf and runs as comfyui.service; every other
+	instance runs as comfyui@<name>.service.
+	EOF
+}
+
+need_root() {
+	[[ $(id -u) -eq 0 ]] || cu_die "'$1' needs root"
+}
+
+have_systemd() {
+	[[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1
+}
+
+unit_of() {
+	if [[ $1 == default ]]; then echo comfyui.service; else echo "comfyui@$1.service"; fi
+}
+
+# ---------------------------------------------------------------------------
+# Environment build. Always runs as genai (the root entry points re-exec).
+# ---------------------------------------------------------------------------
+PIP_QUIET_ENV=( PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 )
+
+vpip() {
+	env "${PIP_QUIET_ENV[@]}" "${CU_VENV}/bin/python" -m pip "$@"
+}
+
+# Non-fatal pip step: warn and carry on.
+vpip_soft() {
+	local what=$1
+	shift
+	if ! vpip "$@"; then
+		cu_warn "${what} failed, continuing without it"
+		return 1
+	fi
+}
+
+torch_install() {
+	local pkgs idx
+	read -r -a pkgs <<<"${COMFYUI_TORCH_PACKAGES:-torch torchvision torchaudio}"
+	idx=${COMFYUI_TORCH_INDEX:-}
+	cu_info "installing torch for backend ${CU_BACKEND}"
+	case ${CU_BACKEND} in
+		nv)
+			vpip install --upgrade "${pkgs[@]}" --extra-index-url "${idx:-https://download.pytorch.org/whl/cu130}"
+			;;
+		amd|amd2|amd3)
+			vpip install --upgrade "${pkgs[@]}" --index-url "${idx:-https://download.pytorch.org/whl/rocm7.2}"
+			;;
+		intel)
+			# native torch.xpu (the old torch 2.1 + IPEX pin only had wheels up to Python 3.11)
+			vpip install --upgrade "${pkgs[@]}" --index-url "${idx:-https://download.pytorch.org/whl/xpu}"
+			;;
+		ipex)
+			# Intel Extension for PyTorch: last release is 2.8, wheels up to Python 3.13
+			[[ -n ${COMFYUI_TORCH_PACKAGES:-} ]] || pkgs=( torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 )
+			vpip install "${pkgs[@]}" --index-url "${idx:-https://download.pytorch.org/whl/xpu}"
+			vpip install intel-extension-for-pytorch==2.8.10+xpu oneccl_bind_pt==2.8.0+xpu \
+				--extra-index-url https://pytorch-extension.intel.com/release-whl/stable/xpu/us/ \
+				|| cu_die "IPEX install failed. IPEX has no wheels for ${CU_PYTHON}? Try --backend intel (native XPU) or python3.13."
+			;;
+		cpu)
+			vpip install --upgrade "${pkgs[@]}" --index-url "${idx:-https://download.pytorch.org/whl/cpu}"
+			;;
+	esac
+}
+
+device_check() {
+	local code
+	case ${CU_BACKEND} in
+		nv|amd|amd2|amd3) code='import torch; print(torch.cuda.is_available())' ;;
+		intel|ipex)       code='import torch; print(torch.xpu.is_available())' ;;
+		*) return 0 ;;
+	esac
+	local ok
+	ok=$(cu_backend_env "${CU_VENV}" && "${CU_VENV}/bin/python" -c "${code}" 2>/dev/null | tail -n 1) || true
+	if [[ ${ok} != True ]]; then
+		cu_warn "torch does not see a ${CU_BACKEND} GPU right now (drivers? is ${CU_USER} in the video/render groups?)"
+	fi
+}
+
+build_as_user() {
+	local name=$1 clean=$2 upgrade_torch=$3
+	cu_load_instance "${name}"
+
+	local py stamp fresh=no
+	py=$(command -v "${CU_PYTHON}") || cu_die "instance '${name}': ${CU_PYTHON} is not installed"
+	stamp="${CU_VENV}/.comfyui-env"
+
+	mkdir -p "${CU_VENVS_DIR}/.tmp" "$(dirname "${CU_VENV}")"
+	# One build per environment at a time (two instances can share it)
+	exec 8>"${CU_VENV}.lock"
+	if ! flock -n 8; then
+		cu_info "waiting for another build of ${CU_ENV_NAME}..."
+		flock 8
+	fi
+
+	cu_info "instance '${name}': environment ${CU_VENV} (${CU_BACKEND}, ${CU_PYTHON})"
+
+	if [[ -d ${CU_VENV} ]]; then
+		local sb sp
+		sb=$(cu_kv_get "${stamp}" STAMP_BACKEND || true)
+		sp=$(cu_kv_get "${stamp}" STAMP_PYTHON || true)
+		if [[ ${clean} == yes ]]; then
+			cu_info "--clean given, rebuilding from scratch"
+			rm -rf "${CU_VENV}"
+		elif [[ ! -f ${stamp} || ! -x ${CU_VENV}/bin/python ]]; then
+			cu_info "half-built or foreign environment, rebuilding from scratch"
+			rm -rf "${CU_VENV}"
+		elif [[ ${sb} != "${CU_BACKEND}" || ${sp} != "${CU_PYTHON}" ]]; then
+			cu_info "environment was built for ${sb}/${sp}, rebuilding for ${CU_BACKEND}/${CU_PYTHON}"
+			rm -rf "${CU_VENV}"
+		fi
+	fi
+
+	if [[ ! -d ${CU_VENV} ]]; then
+		cu_info "creating venv"
+		"${py}" -m venv "${CU_VENV}" || cu_die "could not create a venv with ${py} (dev-lang/python needs USE=ensurepip)"
+		fresh=yes
+	fi
+	# the stamp only comes back once everything below worked
+	rm -f "${stamp}"
+
+	vpip install --upgrade pip
+
+	if [[ ${fresh} == yes || ${upgrade_torch} == yes ]] || ! "${CU_VENV}/bin/python" -c 'import torch' >/dev/null 2>&1; then
+		torch_install || cu_die "torch install failed"
+	fi
+
+	# Pin whatever torch is in there, so nothing below can swap it for a
+	# build for a different backend (a bare "torch" from PyPI is CUDA-only).
+	local constraints="${CU_VENV}/.torch-constraints.txt"
+	vpip freeze | grep -iE '^(torch|torchvision|torchaudio|intel[-_]extension[-_]for[-_]pytorch|oneccl[-_]bind[-_]pt)==' >"${constraints}" || true
+
+	cu_info "installing ComfyUI requirements"
+	vpip install -r "${CU_CODE_DIR}/requirements.txt" -c "${constraints}" \
+		|| cu_die "requirements.txt failed; if it complains about torch, try: comfyui-instance build ${name} --upgrade-torch"
+
+	if [[ -f ${CU_CODE_DIR}/manager_requirements.txt ]]; then
+		vpip_soft "ComfyUI-Manager (manager_requirements.txt)" install -r "${CU_CODE_DIR}/manager_requirements.txt" -c "${constraints}" || true
+	fi
+
+	# Extras the old install script added for NVIDIA because popular custom
+	# nodes expect them. COMFYUI_EXTRA_PIP replaces the list, "-" disables it.
+	local extras=()
+	if [[ -n ${COMFYUI_EXTRA_PIP+x} ]]; then
+		cu_hasval "${COMFYUI_EXTRA_PIP}" && read -r -a extras <<<"${COMFYUI_EXTRA_PIP}"
+	elif [[ ${CU_BACKEND} == nv ]]; then
+		extras=( rembg onnxruntime matplotlib opencv-python-headless imageio-ffmpeg dill omegaconf ultralytics PyOpenGL-accelerate )
+	fi
+	if [[ ${#extras[@]} -gt 0 ]]; then
+		cu_info "installing extra packages: ${extras[*]}"
+		vpip_soft "extra packages" install "${extras[@]}" -c "${constraints}" || true
+	fi
+
+	# Custom nodes' own requirements: the venv may be brand new, and before
+	# r1 every upgrade threw them away. Torch stays pinned while doing this.
+	if [[ ${COMFYUI_NODE_REQUIREMENTS:-yes} != no ]]; then
+		local req node
+		for req in "${CU_BASE}"/custom_nodes/*/requirements.txt; do
+			[[ -f ${req} ]] || continue
+			node=${req%/requirements.txt}
+			node=${node##*/}
+			cu_info "custom node ${node}: installing its requirements"
+			vpip_soft "requirements of custom node ${node}" install -r "${req}" -c "${constraints}" || true
+		done
+	fi
+
+	device_check
+
+	local torch_ver
+	torch_ver=$("${CU_VENV}/bin/python" -c 'import torch; print(torch.__version__)' 2>/dev/null || echo unknown)
+	cat >"${stamp}" <<-EOF
+	# written by comfyui-instance, do not edit
+	STAMP_BACKEND=${CU_BACKEND}
+	STAMP_PYTHON=${CU_PYTHON}
+	STAMP_PACKAGE=$(cu_package_version)
+	STAMP_TORCH=${torch_ver}
+	STAMP_DATE=$(date -Iseconds)
+	EOF
+	cu_info "instance '${name}': environment ready (torch ${torch_ver})"
+}
+
+sync_as_user() {
+	local name failed=()
+	for name in $(cu_list_instances); do
+		# a separate process, so "set -e" still works inside the build
+		"${CU_SELF}" __build "${name}" no no || failed+=( "${name}" )
+	done
+	if [[ ${#failed[@]} -gt 0 ]]; then
+		cu_warn "could not update: ${failed[*]}"
+		return 1
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+cmd_build() {
+	local name=${1:-} clean=no upgrade_torch=no
+	[[ -n ${name} ]] || cu_die "usage: comfyui-instance build <name> [--clean] [--upgrade-torch]"
+	shift
+	while [[ $# -gt 0 ]]; do
+		case $1 in
+			--clean) clean=yes ;;
+			--upgrade-torch) upgrade_torch=yes ;;
+			*) cu_die "unknown option $1" ;;
+		esac
+		shift
+	done
+	( cu_load_instance "${name}" ) || exit 1
+	cu_as_user "${CU_SELF}" __build "${name}" "${clean}" "${upgrade_torch}"
+}
+
+cmd_sync() {
+	cu_as_user "${CU_SELF}" __sync
+}
+
+cmd_list() {
+	local name
+	printf '%-14s %-6s %-11s %-6s %-14s %-9s %s\n' NAME BACKEND PYTHON PORT ENV STATE SERVICE
+	for name in $(cu_list_instances); do
+		(
+			cu_load_instance "${name}"
+			local state service="-" built
+			built=$(cu_kv_get "${CU_VENV}/.comfyui-env" STAMP_PACKAGE || true)
+			if [[ ! -x ${CU_VENV}/bin/python ]]; then state=missing
+			elif [[ -z ${built} ]]; then state=broken
+			elif [[ ${built} != "$(cu_package_version)" ]]; then state=outdated
+			else state=ok
+			fi
+			if have_systemd; then
+				service="$(systemctl is-active "$(unit_of "${name}")" 2>/dev/null || true)/$(systemctl is-enabled "$(unit_of "${name}")" 2>/dev/null || true)"
+			fi
+			printf '%-14s %-6s %-11s %-6s %-14s %-9s %s\n' \
+				"${name}" "${CU_BACKEND}" "${CU_PYTHON}" "${COMFYUI_PORT:-8188}" "${CU_ENV_NAME}" "${state}" "${service}"
+		) || printf '%-14s (broken config)\n' "${name}"
+	done
+}
+
+cmd_show() {
+	local name=${1:-}
+	[[ -n ${name} ]] || cu_die "usage: comfyui-instance show <name>"
+	(
+		cu_load_instance "${name}"
+		echo "instance:    ${name}"
+		echo "config:      ${CU_CONF_FILE}$([[ -e ${CU_CONF_FILE} ]] || echo ' (not present, using defaults)')"
+		echo "backend:     ${CU_BACKEND}"
+		echo "python:      ${CU_PYTHON}"
+		echo "base dir:    ${CU_BASE}"
+		echo "environment: ${CU_VENV}"
+		echo "built for:   $(cu_kv_get "${CU_VENV}/.comfyui-env" STAMP_PACKAGE || echo -) (torch $(cu_kv_get "${CU_VENV}/.comfyui-env" STAMP_TORCH || echo -))"
+		echo "service:     $(unit_of "${name}")"
+	)
+	echo -n "command:     "
+	if [[ $(id -u) -eq 0 || $(id -un) == "${CU_USER}" ]]; then
+		CU_DRY_RUN=1 cu_as_user "${CU_LIBEXEC_DIR}/comfyui-run" "${name}" 2>/dev/null || echo "(environment not built yet)"
+	else
+		echo "(run as root or ${CU_USER} to see it)"
+	fi
+}
+
+next_free_port() {
+	local used=() n p
+	for n in $(cu_list_instances); do
+		p=$( (cu_load_instance "${n}"; echo "${COMFYUI_PORT:-8188}") 2>/dev/null || true)
+		[[ -n ${p} ]] && used+=( "${p}" )
+	done
+	p=8189
+	while [[ " ${used[*]} " == *" ${p} "* ]]; do
+		p=$((p + 1))
+	done
+	echo "${p}"
+}
+
+cmd_create() {
+	need_root create
+	local name=${1:-}
+	[[ -n ${name} ]] || cu_die "usage: comfyui-instance create <name> [options]"
+	shift
+	cu_valid_name "${name}" || cu_die "invalid instance name '${name}' (allowed: a-z 0-9 - _, max 32 chars)"
+	[[ ${name} != default ]] || cu_die "'default' is reserved for the instance in ${CU_CONF_DIR}/env.conf"
+	local conf="${CU_INSTANCE_CONF_DIR}/${name}.conf"
+	[[ ! -e ${conf} ]] || cu_die "instance '${name}' already exists (${conf})"
+
+	local backend="" python="" port="" listen=127.0.0.1 device="" own_models=no build=yes
+	while [[ $# -gt 0 ]]; do
+		case $1 in
+			--backend) backend=${2:?--backend needs a value}; shift ;;
+			--python) python=${2:?--python needs a value}; shift ;;
+			--port) port=${2:?--port needs a value}; shift ;;
+			--listen) listen=${2:?--listen needs a value}; shift ;;
+			--device) device=${2:?--device needs a value}; shift ;;
+			--own-models) own_models=yes ;;
+			--no-build) build=no ;;
+			*) cu_die "unknown option $1" ;;
+		esac
+		shift
+	done
+
+	local defaults
+	defaults=$( (cu_load_instance default; echo "${CU_BACKEND} ${CU_PYTHON}") ) || cu_die "cannot read the default instance's settings"
+	[[ -n ${backend} ]] || backend=${defaults% *}
+	[[ -n ${python} ]] || python=${defaults#* }
+	backend=$(cu_normalize_backend "${backend}") || cu_die "unknown backend '${backend}'"
+	python=$(cu_resolve_python "${python}") || cu_die "Python '${python}' not found"
+	command -v "${python}" >/dev/null || cu_die "Python '${python}' not found"
+	[[ -n ${port} ]] || port=$(next_free_port)
+	[[ ${port} =~ ^[0-9]+$ ]] || cu_die "invalid port '${port}'"
+
+	local base="${CU_INSTANCES_DIR}/${name}"
+	cu_info "creating instance '${name}': ${backend}, ${python}, port ${port}, ${base}"
+	cu_as_user mkdir -p "${base}/custom_nodes" "${base}/input" "${base}/output" "${base}/user"
+	if [[ ${own_models} == yes ]]; then
+		cu_as_user cp -r "${CU_CODE_DIR}/models" "${base}/models"
+	fi
+
+	local dev_line=""
+	if [[ -n ${device} ]]; then
+		case ${backend} in
+			nv|amd|amd2|amd3) dev_line="COMFYUI_CUDA_DEVICE=\"${device}\"" ;;
+			intel|ipex) [[ ${device} == *:* ]] || device="level_zero:${device}"
+				dev_line="COMFYUI_ONEAPI_DEVICE_SELECTOR=\"${device}\"" ;;
+			cpu) cu_warn "--device makes no sense for cpu, ignored" ;;
+		esac
+	fi
+
+	mkdir -p "${CU_INSTANCE_CONF_DIR}"
+	{
+		echo "# ComfyUI instance '${name}', created by comfyui-instance on $(date +%F)."
+		echo "# Runs as comfyui@${name}.service. Every COMFYUI_* setting from"
+		echo "# ${CU_CONF_DIR}/env.conf.example works here as well."
+		echo "# After changing BACKEND or PYTHON run: comfyui-instance build ${name}"
+		echo
+		echo "COMFYUI_BACKEND=\"${backend}\""
+		echo "COMFYUI_PYTHON=\"${python}\""
+		echo "COMFYUI_BASE_DIRECTORY=\"${base}\""
+		if [[ ${own_models} == no ]]; then
+			echo "# shared with the default instance; comment out to use ${base}/models"
+			echo "COMFYUI_MODELS_DIRECTORY=\"${CU_DATA_ROOT}/models\""
+		fi
+		echo "COMFYUI_HOST=\"${listen}\""
+		echo "COMFYUI_PORT=\"${port}\""
+		[[ -n ${dev_line} ]] && echo "${dev_line}"
+		echo
+		echo "# Optional:"
+		echo "#COMFYUI_TORCH_INDEX=\"\"     # other torch wheel index, e.g. .../whl/cu128 for older drivers"
+		echo "#COMFYUI_EXTRA_PIP=\"\"       # extra pip packages for this instance's environment"
+		echo "#COMFYUI_ENABLE_MANAGER=\"yes\""
+		echo "#COMFYUI_EXTRA=\"\""
+	} >"${conf}"
+	chmod 0644 "${conf}"
+	cu_info "wrote ${conf}"
+
+	if [[ ${build} == yes ]]; then
+		cmd_build "${name}"
+	fi
+	have_systemd && systemctl daemon-reload || true
+	cu_info "done. Start it with: systemctl enable --now comfyui@${name}.service"
+}
+
+cmd_remove() {
+	need_root remove
+	local name=${1:-} purge=no
+	[[ -n ${name} ]] || cu_die "usage: comfyui-instance remove <name> [--purge]"
+	shift
+	[[ ${1:-} == --purge ]] && purge=yes
+	[[ ${name} != default ]] || cu_die "the default instance comes with the package and cannot be removed"
+
+	local info venv base
+	info=$( (cu_load_instance "${name}"; echo "${CU_VENV}"; echo "${CU_BASE}") ) || exit 1
+	venv=$(sed -n 1p <<<"${info}")
+	base=$(sed -n 2p <<<"${info}")
+
+	if have_systemd; then
+		systemctl disable --now "comfyui@${name}.service" 2>/dev/null || true
+	fi
+	rm -f "${CU_INSTANCE_CONF_DIR}/${name}.conf"
+	cu_info "removed config of '${name}'"
+
+	if [[ ${purge} == yes ]]; then
+		if [[ ${base} == "${CU_INSTANCES_DIR}/${name}" ]]; then
+			cu_info "deleting ${base}"
+			cu_as_user rm -rf -- "${base}"
+		else
+			cu_warn "not deleting ${base}: it is outside ${CU_INSTANCES_DIR}"
+		fi
+	else
+		cu_info "its data is still in ${base} (use --purge to delete it)"
+	fi
+
+	# drop the environment when nothing else uses it
+	local n other
+	for n in $(cu_list_instances); do
+		other=$( (cu_load_instance "${n}"; echo "${CU_VENV}") 2>/dev/null || true)
+		if [[ ${other} == "${venv}" ]]; then
+			cu_info "environment ${venv} is still used by '${n}', keeping it"
+			return 0
+		fi
+	done
+	if [[ ${venv} == "${CU_VENVS_DIR}"/* && -d ${venv} ]]; then
+		cu_info "deleting unused environment ${venv}"
+		cu_as_user rm -rf -- "${venv}" "${venv}.lock"
+	fi
+}
+
+# ---------------------------------------------------------------------------
+cmd=${1:-help}
+[[ $# -gt 0 ]] && shift
+case ${cmd} in
+	list|ls)      cmd_list ;;
+	show)         cmd_show "$@" ;;
+	create|add)   cmd_create "$@" ;;
+	build)        cmd_build "$@" ;;
+	sync)         cmd_sync ;;
+	remove|rm)    cmd_remove "$@" ;;
+	__build|__sync)
+		# internal: only ever run through cu_as_user
+		[[ $(id -un) == "${CU_USER}" ]] || cu_die "${cmd} must run as ${CU_USER}"
+		if [[ ${cmd} == __build ]]; then build_as_user "$@"; else sync_as_user; fi
+		;;
+	help|-h|--help) usage ;;
+	*) usage >&2; exit 1 ;;
+esac

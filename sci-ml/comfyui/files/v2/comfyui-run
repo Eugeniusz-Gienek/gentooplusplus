@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Starts one ComfyUI instance.
+#   comfyui-run [instance] [extra ComfyUI arguments...]
+# Used by comfyui.service ("default"), comfyui@.service and /usr/bin/comfyui-web.
+# Set CU_DRY_RUN=1 to print the command line instead of starting ComfyUI.
+# Part of sci-ml/comfyui from the gentooplusplus overlay.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "${CU_LIBEXEC_DIR:-/usr/libexec/comfyui}/common.sh"
+
+name=default
+if [[ $# -gt 0 && $1 != -* ]]; then
+	name=$1
+	shift
+fi
+
+# Never run ComfyUI as root: everything it writes would end up root-owned.
+if [[ $(id -u) -eq 0 && ${CU_USER} != root ]]; then
+	cu_as_user "$(readlink -f "${BASH_SOURCE[0]}")" "${name}" "$@"
+	exit $?
+fi
+
+cu_load_instance "${name}"
+
+[[ -x ${CU_VENV}/bin/python ]] \
+	|| cu_die "instance '${name}' has no Python environment yet (${CU_VENV}); build it with: comfyui-instance build ${name}"
+
+stamp="${CU_VENV}/.comfyui-env"
+built_for=$(cu_kv_get "${stamp}" STAMP_PACKAGE || true)
+if [[ ${built_for} != "$(cu_package_version)" ]]; then
+	cu_warn "the environment ${CU_VENV} was built for ${built_for:-an unknown version}, installed is $(cu_package_version)."
+	cu_warn "if ComfyUI misbehaves, run: comfyui-instance build ${name}"
+fi
+
+cu_backend_env "${CU_VENV}"
+
+# ---------------------------------------------------------------------------
+# COMFYUI_<NAME> setting -> ComfyUI flag. Kinds:
+#   bool    flag only, when the setting is on (see cu_truthy)
+#   val     flag + the value as one argument
+#   list    flag + the value split into words
+#   optval  flag alone for yes/1/true, flag + value otherwise
+# ---------------------------------------------------------------------------
+flag_table=(
+	"HOST --listen val"
+	"PORT --port val"
+	"VERBOSE_LEVEL --verbose list"
+	"TLS_KEYFILE --tls-keyfile val"
+	"TLS_CERTFILE --tls-certfile val"
+	"ENABLE_CORS_HEADER --enable-cors-header optval"
+	"MAX_UPLOAD_SIZE --max-upload-size val"
+	"EXTRA_MODELS_PATHS_CONFIG --extra-model-paths-config val"
+	"MODELS_DIRECTORY --models-directory val"
+	"OUTPUT_DIRECTORY --output-directory val"
+	"TEMP_DIRECTORY --temp-directory val"
+	"INPUT_DIRECTORY --input-directory val"
+	"USER_DIRECTORY --user-directory val"
+	"PREVIEWS_DIRECTORY --previews-directory val"
+	"CUDA_DEVICE --cuda-device val"
+	"DEFAULT_DEVICE --default-device val"
+	"FORCE_FP32 --force-fp32 bool"
+	"FORCE_FP16 --force-fp16 bool"
+	"FORCE_FP64_UNET --fp64-unet bool"
+	"FORCE_FP32_UNET --fp32-unet bool"
+	"FORCE_FP16_UNET --fp16-unet bool"
+	"FORCE_BF16_UNET --bf16-unet bool"
+	"FORCE_FP8_E4M3FN_UNET --fp8_e4m3fn-unet bool"
+	"FORCE_FP8_E5M3_UNET --fp8_e5m2-unet bool"
+	"FORCE_FP8_E5M2_UNET --fp8_e5m2-unet bool"
+	"FORCE_FP8_E8M0FNU_UNET --fp8_e8m0fnu-unet bool"
+	"FORCE_FP32_VAE --fp32-vae bool"
+	"FORCE_FP16_VAE --fp16-vae bool"
+	"FORCE_BF16_VAE --bf16-vae bool"
+	"FORCE_CPU_VAE --cpu-vae bool"
+	"FP32_TEXT_ENC --fp32-text-enc bool"
+	"FP16_TEXT_ENC --fp16-text-enc bool"
+	"FP8_E4M3FN_TEXT_ENC --fp8_e4m3fn-text-enc bool"
+	"FP8_E5M2_TEXT_ENC --fp8_e5m2-text-enc bool"
+	"BF16_TEXT_ENC --bf16-text-enc bool"
+	"FP16_INTERMEDIATES --fp16-intermediates bool"
+	"FORCE_CHANNELS_LAST --force-channels-last bool"
+	"ONEAPI_DEVICE_SELECTOR --oneapi-device-selector val"
+	"SUPPORTS_FP8_COMPUTE --supports-fp8-compute bool"
+	"ENABLE_TRITON_BACKEND --enable-triton-backend bool"
+	"PREVIEW_METHOD --preview-method val"
+	"PREVIEW_SIZE --preview-size val"
+	"CACHE_CLASSIC --cache-classic bool"
+	"CACHE_NONE --cache-none bool"
+	"CACHE_LRU --cache-lru val"
+	"CACHE_RAM --cache-ram optval"
+	"HIGH_RAM --high-ram bool"
+	"USE_SPLIT_CROSS_ATTENTION --use-split-cross-attention bool"
+	"USE_QUAD_CROSS_ATTENTION --use-quad-cross-attention bool"
+	"USE_PYTORCH_CROSS_ATTENTION --use-pytorch-cross-attention bool"
+	"USE_SAGE_ATTENTION --use-sage-attention bool"
+	"USE_FLASH_ATTENTION --use-flash-attention bool"
+	"USE_CK_ATTENTION --use-ck-attention bool"
+	"FORCE_UPCAST_ATTENTION --force-upcast-attention bool"
+	"DONT_UPCAST_ATTENTION --dont-upcast-attention bool"
+	"DISABLE_XFORMERS --disable-xformers bool"
+	"GPU_ONLY --gpu-only bool"
+	"HIGHVRAM --highvram bool"
+	"LOWVRAM --lowvram bool"
+	"NOVRAM --novram bool"
+	"CPU_ONLY --cpu bool"
+	"RESERVE_VRAM --reserve-vram val"
+	"VRAM_HEADROOM --vram-headroom val"
+	"ASYNC_OFFLOAD --async-offload optval"
+	"DISABLE_ASYNC_OFFLOAD --disable-async-offload bool"
+	"DISABLE_DYNAMIC_VRAM --disable-dynamic-vram bool"
+	"ENABLE_DYNAMIC_VRAM --enable-dynamic-vram bool"
+	"DISABLE_PINNED_MEMORY --disable-pinned-memory bool"
+	"FORCE_NON_BLOCKING --force-non-blocking bool"
+	"DEFAULT_HASHING_FUNCTION --default-hashing-function val"
+	"DISABLE_SMART_MEMORY --disable-smart-memory bool"
+	"DETERMINISTIC --deterministic bool"
+	"FAST --fast optval"
+	"MMAP_TORCH_FILES --mmap-torch-files bool"
+	"DISABLE_MMAP --disable-mmap bool"
+	"DONT_PRINT_SERVER --dont-print-server bool"
+	"DISABLE_PRODUCT_TIPS --disable-product-tips bool"
+	"QUICK_TEST_FOR_CI --quick-test-for-ci bool"
+	"DISABLE_METADATA --disable-metadata bool"
+	"DISABLE_ALL_CUSTOM_NODES --disable-all-custom-nodes bool"
+	"WHITELIST_CUSTOM_NODES --whitelist-custom-nodes list"
+	"DISABLE_API_NODES --disable-api-nodes bool"
+	"DISABLE_PARTNER_NODES --disable-partner-nodes bool"
+	"OFFLINE --offline bool"
+	"MULTI_USER --multi-user bool"
+	"LOG_STDOUT --log-stdout bool"
+	"FRONTEND_ROOT --front-end-root val"
+	"ENABLE_COMPRESS_RESPONSE_BODY --enable-compress-response-body bool"
+	"COMFY_API_BASE --comfy-api-base val"
+	"DATABASE_URL --database-url val"
+	"ENABLE_ASSETS --enable-assets bool"
+	"ENABLE_MANAGER --enable-manager bool"
+	"DISABLE_MANAGER_UI --disable-manager-ui bool"
+	"ENABLE_MANAGER_LEGACY_UI --enable-manager-legacy-ui bool"
+)
+
+# Settings whose flags ComfyUI dropped. Passing them would stop it from starting.
+removed_settings=( DIRECTML DISABLE_IPEX_OPTIMIZE NORMALVRAM )
+
+args=( --base-directory "${CU_BASE}" )
+
+# ComfyUI only looks for extra_model_paths.yaml next to its own main.py. That
+# used to be /opt/comfyui, so keep picking it up from the base directory.
+if [[ -f ${CU_BASE}/extra_model_paths.yaml ]]; then
+	args+=( --extra-model-paths-config "${CU_BASE}/extra_model_paths.yaml" )
+fi
+
+for entry in "${flag_table[@]}"; do
+	read -r key flag kind <<<"${entry}"
+	var="COMFYUI_${key}"
+	value=${!var-}
+	cu_hasval "${value}" || continue
+	case ${kind} in
+		bool)
+			cu_truthy "${value}" && args+=( "${flag}" )
+			;;
+		val)
+			args+=( "${flag}" "${value}" )
+			;;
+		list)
+			read -r -a words <<<"${value}"
+			args+=( "${flag}" "${words[@]}" )
+			;;
+		optval)
+			cu_truthy "${value}" || continue
+			case ${value,,} in
+				yes|1|true|on) args+=( "${flag}" ) ;;
+				*) read -r -a words <<<"${value}"; args+=( "${flag}" "${words[@]}" ) ;;
+			esac
+			;;
+	esac
+done
+
+if cu_hasval "${COMFYUI_CUDA_MALLOC:-}"; then
+	if [[ ${COMFYUI_CUDA_MALLOC} == yes ]]; then
+		args+=( --cuda-malloc )
+	else
+		args+=( --disable-cuda-malloc )
+	fi
+fi
+
+for key in "${removed_settings[@]}"; do
+	var="COMFYUI_${key}"
+	cu_hasval "${!var-}" && cu_warn "COMFYUI_${key} is ignored: ComfyUI no longer has that option."
+done
+
+# What used to be patched into main.py / comfy/cli_args.py after install
+if [[ ${CU_BACKEND} == cpu ]] && ! cu_truthy "${COMFYUI_CPU_ONLY:-}"; then
+	args+=( --cpu )
+fi
+if cu_truthy "${COMFYUI_AMD_MAE:-}"; then
+	attn=no
+	for key in SPLIT_CROSS QUAD_CROSS PYTORCH_CROSS SAGE FLASH CK; do
+		[[ ${key} == CK ]] && var=COMFYUI_USE_CK_ATTENTION || var="COMFYUI_USE_${key}_ATTENTION"
+		cu_truthy "${!var-}" && attn=yes
+	done
+	[[ ${attn} == no ]] && args+=( --use-pytorch-cross-attention )
+fi
+
+if cu_hasval "${COMFYUI_EXTRA:-}"; then
+	# Shell-style splitting, quotes allowed, like the old runner did.
+	# The config file is root-owned, so this is no worse than sourcing it.
+	extra=()
+	eval "extra=( ${COMFYUI_EXTRA} )"
+	args+=( "${extra[@]}" )
+fi
+args+=( "$@" )
+
+cmd=( "${CU_VENV}/bin/python" "${CU_CODE_DIR}/main.py" "${args[@]}" )
+
+if cu_truthy "${CU_DRY_RUN:-}"; then
+	printf '%q ' "${cmd[@]}"
+	echo
+	exit 0
+fi
+
+[[ -d ${CU_BASE} ]] || cu_die "base directory ${CU_BASE} does not exist"
+[[ -w ${CU_BASE} ]] || cu_die "base directory ${CU_BASE} is not writable by $(id -un)"
+cd "${CU_BASE}"
+
+# One process per instance. Two instances on the same base directory would
+# also delete each other's temp folder, so the lock lives there.
+exec 9>"${CU_BASE}/.comfyui-instance.lock"
+flock -n 9 || cu_die "instance '${name}' is already running (lock: ${CU_BASE}/.comfyui-instance.lock)"
+
+cu_info "starting instance '${name}' (${CU_BACKEND}, ${CU_PYTHON}, ${CU_ENV_NAME})"
+exec "${cmd[@]}"
