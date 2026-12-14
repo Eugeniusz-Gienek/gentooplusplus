@@ -1,269 +1,236 @@
-# Copyright 1999-2022 Gentoo Authors
+# Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 EAPI=8
 
-DISTUTILS_USE_PEP517=setuptools
-PYTHON_COMPAT=( python3_{12..14} )
+inherit desktop systemd xdg
 
-inherit systemd desktop xdg-utils python-single-r1
-
-DESCRIPTION="Stable Diffusion SwarmUI web application"
-HOMEPAGE="https://swarmui.net/"
-LICENSE="MIT"
-SLOT="0"
-
-IUSE="
-systemd
-desktop
-nvidia
-amd
-intel
-ipex
-cpu
-rdna2
-rdna3
-amd_mae
-python_single_target_python3_12
-python_single_target_python3_13
-python_single_target_python3_14
-+comfyui
+DESCRIPTION="SwarmUI, a modular AI image and video generation web UI, on top of sci-ml/comfyui"
+HOMEPAGE="
+	https://swarmui.net/
+	https://github.com/mcmonkeyprojects/SwarmUI
 "
-
-REQUIRED_USE="^^ ( python_single_target_python3_12 python_single_target_python3_13 python_single_target_python3_14 )
-^^ ( nvidia amd intel ipex cpu )
-rdna2? ( amd )
-rdna3? ( amd )
-"
-
-BEPEND="virtual/pkgconfig"
-
-RDEPEND="\
-    acct-user/genai\
-    acct-group/genai\
-"
-
-# dev-libs/cudnn ?
-DEPEND="\
-    ${RDEPEND}\
-    dev-python/virtualenv\
-    dev-vcs/git\
-    net-misc/curl\
-    net-misc/wget\
-    nvidia? ( >=dev-util/nvidia-cuda-toolkit-12.8.0 dev-libs/cudnn x11-drivers/nvidia-drivers )\
-"
-
-DISTUTILS_IN_SOURCE_BUILD=
-
-INSTALL_DIR="/opt/swarmui/"
-CONFIG_DIR="/etc/swarmui"
-
-COMFYUI_REPO="https://github.com/comfyanonymous/ComfyUI.git"
 
 if [[ ${PV} == 9999 ]]; then
 	inherit git-r3
-
-	EGIT_REPO_URI="https://github.com/mcmonkeyprojects/SwarmUI"
+	EGIT_REPO_URI="https://github.com/mcmonkeyprojects/SwarmUI.git"
 	EGIT_BRANCH="master"
-	SRC_URI=""
-	KEYWORDS=""
-    MY_PV=${PV//_}
-    MY_P=${PN}-${MY_PV}
-    MY_PN="sd-swarmui-web"
-    S="${WORKDIR}"
 else
-    MY_PV="${PV//_}"
-    MY_PN="sd-swarmui-web"
-    MY_P=${MY_PN}-${MY_PV}
-    SRC_URI="https://github.com/mcmonkeyprojects/SwarmUI/archive/refs/tags/${PV}-Beta.tar.gz -> ${MY_P}.gh.tar.gz"
-	KEYWORDS="~amd64 ~arm ~arm64 ~x86"
-    S="${WORKDIR}/"
+	# Upstream has not tagged a release since 0.9.8-Beta (Feb 2026), so this is
+	# a snapshot of master; 0.9.8.4 is the version in src/SwarmUI.csproj.
+	SWARMUI_COMMIT="a62f90db92a3409f269604da95f17b9b6b453c7f"
+	SRC_URI="https://github.com/mcmonkeyprojects/SwarmUI/archive/${SWARMUI_COMMIT}.tar.gz -> ${P}.gh.tar.gz"
+	S="${WORKDIR}/SwarmUI-${SWARMUI_COMMIT}"
+	KEYWORDS="~amd64 ~arm64"
 fi
 
+LICENSE="MIT"
+SLOT="0"
+
+# The GPU flags pick the backend of the ComfyUI instance SwarmUI runs, when
+# swarmui-setup creates it. Afterwards it is configured like every other
+# sci-ml/comfyui instance (/etc/comfyui/instances/swarmui.conf).
+IUSE="amd amd_mae +comfyui cpu desktop intel ipex nvidia rdna2 rdna3 systemd"
+REQUIRED_USE="
+	comfyui? ( ^^ ( nvidia amd intel ipex cpu ) )
+	rdna2? ( amd )
+	rdna3? ( amd )
+"
+
+# SwarmUI builds itself with the .NET SDK on its first start, and again when
+# extensions are installed (NuGet packages come from nuget.org then). It
+# targets net8.0 with RollForward=Major and upstream moves to .NET 10, so the
+# 10.0 SDK both builds and runs it.
+RDEPEND="
+	acct-group/genai
+	acct-user/genai
+	dev-dotnet/dotnet-sdk-bin:10.0
+	dev-vcs/git
+	sys-apps/util-linux
+	comfyui? ( >=sci-ml/comfyui-0.48.0-r1[uv] )
+"
+# for fowners in src_install
+DEPEND="
+	acct-group/genai
+	acct-user/genai
+"
+
+SWARMUI_DIR="/opt/swarmui"
 
 src_prepare() {
-    default
+	default
+
+	# git metadata, CI, Windows and Colab bits. No .git on purpose: updates
+	# come from Portage, SwarmUI's own git-pull updater has nothing to pull.
+	rm -rf .git .github .agents colab launchtools/7z || die
+	rm -f ./*.bat ./*.ps1 || die
+
+	# The web installer's "install ComfyUI" step becomes the bridge to
+	# sci-ml/comfyui (only runs if someone deletes Data/ and reinstalls).
+	cp "${FILESDIR}"/v2/comfy-install-linux.sh launchtools/comfy-install-linux.sh || die
+
+	# For whoever follows upstream's docs and runs ./launch-linux.sh: same as
+	# swarmui-web. Upstream's version wants a git checkout and a .NET in ~.
+	cat > launch-linux.sh <<-EOF || die
+		#!/bin/sh
+		# Replaced by ${CATEGORY}/${PN}: runs SwarmUI like swarmui.service does.
+		exec /usr/libexec/swarmui/swarmui-run "\$@"
+	EOF
 }
 
 src_install() {
-    die() { echo "$*" 1>&2 ; exit 1; }
-    mkdir -p "${D}${INSTALL_DIR}"
-    mkdir -p "${D}${CONFIG_DIR}"
-    mkdir -p "${D}${INSTALL_DIR}/launchtools"
-    if use desktop; then
-        mkdir -p "${D}/usr/share/applications/"
-    fi
-    if [[ ${PV} == 9999 ]]; then
-        cp -R -f "${WORKDIR}/${MY_P}/." "${D}${INSTALL_DIR}" || die "Install failed!"
-    else
-        cp -R -f "${WORKDIR}/SwarmUI-${MY_PV}-Beta/." "${D}${INSTALL_DIR}" || die "Install failed!"
-    fi
+	local version=${PVR}
+	if [[ ${PV} == 9999 ]]; then
+		version+="-${EGIT_VERSION:0:12}"
+	fi
 
-    if [[ ${PV} == 9999 ]]; then
-        git --git-dir="${D}${INSTALL_DIR}/.git" remote add origin "https://github.com/mcmonkeyprojects/SwarmUI.git"
-        git --git-dir="${D}${INSTALL_DIR}/.git" config branch.master.remote origin
-        git --git-dir="${D}${INSTALL_DIR}/.git" config branch.master.merge refs/heads/master
-    fi
+	# SwarmUI compiles itself into src/bin and keeps Data, Models, Output and
+	# extensions next to its code, so the whole tree stays genai's.
+	insinto "${SWARMUI_DIR}"
+	doins -r .
+	fperms +x "${SWARMUI_DIR}"/launch-linux.sh "${SWARMUI_DIR}"/launchtools/comfy-install-linux.sh
+	fowners -R genai:genai "${SWARMUI_DIR}"
 
-    chown -R genai:genai "${D}${INSTALL_DIR}"
-    if use nvidia; then
-        cp -f "${FILESDIR}/swarmui_runner.sh" "${D}${INSTALL_DIR}"
-    else
-        cp -f "${FILESDIR}/swarmui_runner_no_cuda.sh" "${D}${INSTALL_DIR}/swarmui_runner.sh"
-    fi
-    chmod +x "${D}${INSTALL_DIR}/swarmui_runner.sh"
-    if use desktop; then
-        insinto /usr/share/applications
-        doicon -s 256 "${FILESDIR}/swarmui-web.png"
-        doins "${FILESDIR}/swarmui.desktop"
-    fi
-    cp -f "${FILESDIR}/dotnet-install.sh"  "${D}${INSTALL_DIR}/launchtools/"
-    cp -f "${FILESDIR}/linux-build-logic.sh" "${D}${INSTALL_DIR}/launchtools/linux-build-logic.sh"
-    cp -f "${FILESDIR}/comfy-install-linux.sh" "${D}${INSTALL_DIR}/launchtools/comfy-install-linux.sh"
-    chmod +x "${D}${INSTALL_DIR}/launchtools/dotnet-install.sh"
-    chmod +x "${D}${INSTALL_DIR}/launchtools/comfy-install-linux.sh"
-    echo "${PV}-${RANDOM}" > "${D}${INSTALL_DIR}package_version.txt"
-    dosym "${INSTALL_DIR}swarmui_runner.sh" "usr/bin/swarmui-web"
-    einfo "Example configurations will be stored here: \"${CONFIG_DIR}\"."
-    cp -f "${FILESDIR}/env.conf.example" "${D}${CONFIG_DIR}/env.conf.example"
-    cd "${D}"
-    if use systemd; then
-        systemd_newunit "${FILESDIR}"/swarmui.service swarmui.service
-    fi
-    chown -R genai:genai "${D}${INSTALL_DIR}"
+	local backend=cpu
+	if use nvidia; then
+		backend=nv
+	elif use amd; then
+		backend=amd
+		use rdna2 && backend=amd2
+		use rdna3 && backend=amd3
+	elif use intel; then
+		backend=intel
+	elif use ipex; then
+		backend=ipex
+	fi
+	cat > "${T}"/package.env <<-EOF || die
+		# Generated by ${CATEGORY}/${PF} from its USE flags, do not edit.
+		# Override in /etc/swarmui/env.conf instead.
+		SWARMUI_COMFY_BRIDGE="$(usex comfyui yes no)"
+		SWARMUI_COMFY_BACKEND="${backend}"
+		SWARMUI_COMFY_AMD_MAE="$(usex amd_mae yes no)"
+	EOF
+	echo "${version}" > "${T}"/package-version || die
+
+	insinto /usr/libexec/swarmui
+	doins "${FILESDIR}"/v2/common.sh "${FILESDIR}"/v2/comfy-bridge.py "${T}"/package.env "${T}"/package-version
+	exeinto /usr/libexec/swarmui
+	doexe "${FILESDIR}"/v2/{swarmui-run,swarmui-bridge}
+
+	dobin "${FILESDIR}"/v2/{swarmui-web,swarmui-setup}
+
+	insinto /etc/swarmui
+	doins "${FILESDIR}"/v2/env.conf.example
+
+	use systemd && systemd_dounit "${FILESDIR}"/v2/swarmui.service
+
+	if use desktop; then
+		domenu "${FILESDIR}"/v2/swarmui.desktop
+		doicon -s 256 "${FILESDIR}"/swarmui-web.png
+	fi
+}
+
+pkg_preinst() {
+	xdg_pkg_preinst
+
+	# Versions before 0.9.8.4_p20261210 stop and disable swarmui.service in
+	# their pkg_prerm, which runs after this. Remember its state, so it can
+	# be put back in pkg_postinst.
+	SWARMUI_WAS_ACTIVE=
+	SWARMUI_WAS_ENABLED=
+	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+		systemctl -q is-active swarmui.service 2>/dev/null && SWARMUI_WAS_ACTIVE=1
+		systemctl -q is-enabled swarmui.service 2>/dev/null && SWARMUI_WAS_ENABLED=1
+		if [[ -n ${SWARMUI_WAS_ACTIVE} ]]; then
+			einfo "Stopping swarmui.service for the upgrade, will start it again afterwards."
+			systemctl stop swarmui.service
+		fi
+	fi
+	# the old layout has its runner in the install dir
+	SWARMUI_FROM_LEGACY=
+	[[ -e ${EROOT}${SWARMUI_DIR}/swarmui_runner.sh ]] && SWARMUI_FROM_LEGACY=1
 }
 
 pkg_postinst() {
-    pkg_config
+	xdg_pkg_postinst
+
+	if [[ -n ${ROOT} ]]; then
+		ewarn "ROOT is set, so nothing was set up. Run 'swarmui-setup' inside the target system."
+		return
+	fi
+
+	systemd_is_booted && systemctl daemon-reload
+
+	local g
+	for g in video render; do
+		if ! id -nG genai 2>/dev/null | grep -qw "${g}"; then
+			ewarn "User genai is not in the ${g} group, the GPU may be invisible to it:"
+			ewarn "  gpasswd -a genai ${g}"
+		fi
+	done
+
+	einfo "Setting up SwarmUI: ComfyUI instance, bridge, settings and the .NET build."
+	einfo "A fresh setup downloads Python, torch (several GB) and NuGet packages."
+	if ! "${EROOT}"/usr/bin/swarmui-setup setup; then
+		ewarn "Setup did not finish, see above. Fix the cause, then run: swarmui-setup"
+	fi
+
+	[[ -n ${SWARMUI_WAS_ENABLED} ]] && systemctl -q enable swarmui.service
+	if [[ -n ${SWARMUI_WAS_ACTIVE} ]]; then
+		einfo "Starting swarmui.service again."
+		systemctl --no-block start swarmui.service || ewarn "Could not start swarmui.service, see journalctl -u swarmui"
+	fi
+
+	if [[ -z ${REPLACING_VERSIONS} || -n ${SWARMUI_FROM_LEGACY} ]]; then
+		elog "SwarmUI layout:"
+		elog "  ${SWARMUI_DIR}                SwarmUI, its Data, Models and Output (owned by genai)"
+		elog "  ${SWARMUI_DIR}/dlbackend/ComfyUI  bridge to the sci-ml/comfyui instance 'swarmui'"
+		elog "  /etc/swarmui/env.conf       launch settings (see env.conf.example)"
+		elog "  /etc/comfyui/instances/swarmui.conf"
+		elog "                              GPU backend, Python and ComfyUI flags of that instance"
+		elog ""
+		elog "Run it with:  systemctl enable --now swarmui.service"
+		elog "          or: swarmui-web  (as root or genai)"
+		elog "Status:       swarmui-setup status"
+		elog ""
+		elog "ComfyUI is updated by emerging sci-ml/comfyui, not from inside SwarmUI:"
+		elog "leave the backend's AutoUpdate off, and use 'comfyui-instance build swarmui"
+		elog "--upgrade-torch' instead of SwarmUI's torch update button."
+	fi
+	if [[ -n ${SWARMUI_FROM_LEGACY} ]]; then
+		elog ""
+		elog "Upgrading from the old layout: the old version removed dlbackend/ on its way"
+		elog "out, as it always did. The bridge took the same place, so existing backend"
+		elog "settings pointing at dlbackend/ComfyUI/main.py keep working. .NET now comes"
+		elog "from dev-dotnet/dotnet-sdk-bin; /opt/genai/.dotnet is unused and can go."
+	fi
 }
 
 pkg_config() {
-    die() { echo "$*" 1>&2 ; exit 1; }
-    cd "${INSTALL_DIR}"
-    #gpasswd -a genai video
-    CHECK_GENAI_UPTODATE=$(groups genai | grep video)
-    if [[ -z "${CHECK_GENAI_UPTODATE}" ]]; then
-        ewarn ""
-        ewarn ""
-        ewarn "!!! Please add user genai to group video: \"sudo gpasswd -a genai video\" !!!"
-        if use comfyui; then
-            ewarn "ComfyUI most probably won't install properly due to this issue, so it is recommended to add user as mentioned above to a group and then re-run installation again."
-        fi
-        ewarn ""
-        ewarn ""
-    fi
-    elog "Installing dependencies..."
-    elog "Installing dotnet."
-    sudo -u genai ./launchtools/dotnet-install.sh --channel 8.0 --runtime aspnetcore  || die "Cannot install ASPnetCore"
-    sudo -u genai ./launchtools/dotnet-install.sh --channel 8.0 || die "Cannot install Dotnet!"
-    if use comfyui; then
-        if [ ! -d "dlbackend/ComfyUI" ];then
-            elog "Installing ComfyUI..."
-            GPU_TYPE=""
-            if use amd; then
-                GPU_TYPE="amd"
-                if use rdna2; then
-                    GPU_TYPE="amd2"
-                fi
-                if use rdna3; then
-                    GPU_TYPE="amd3"
-                fi
-            fi
-            if use nvidia; then
-                GPU_TYPE="nv"
-            fi
-            if use intel; then
-                GPU_TYPE="intel"
-            fi
-            if use ipex; then
-                GPU_TYPE="ipex"
-            fi
-            if use cpu; then
-                GPU_TYPE="cpu"
-            fi
-            PYTHON_EXECUTABLE="python3.12"
-            if use python_single_target_python3_12; then
-                PYTHON_EXECUTABLE="python3.12"
-            fi
-            if use python_single_target_python3_13; then
-                PYTHON_EXECUTABLE="python3.13"
-            fi
-#            if use python_single_target_python3_11; then
-#                PYTHON_EXECUTABLE="python3.11"
-#            fi
-            if use python_single_target_python3_14; then
-                PYTHON_EXECUTABLE="python3.14"
-            fi
-            sudo -u genai ./launchtools/comfy-install-linux.sh "${GPU_TYPE}" "${PYTHON_EXECUTABLE}"
-            if use amd_mae; then
-                sed -i "/import os/a os.environ\['TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL'\] = '1'" "./dlbackend/ComfyUI/main.py"
-                echo "args.use_pytorch_cross_attention = True
-" >> ./dlbackend/ComfyUI/comfy/cli_args.py
-            fi
-            elog "Finished installing ComfyUI."
-        else
-            elog "ComfyUI already installed, skipping."
-        fi
-    else
-        elog "As You did not select ComfyUI as backend,"
-        elog "you will have to manually install/setup the backend."
-        elog "Most probably immediately after install SwarmUI won't be able to run."
-    fi
-    elog "Dependencies installed."
-    if use desktop; then
-        elog "Registering desktop application."
-        update-desktop-database /usr/share/applications
-        update-mime-database /usr/share/mime
-        xdg_icon_cache_update
-        elog "Registering desktop application done."
-    fi
-	elog "SwarmUI Web App was installed into a virtualenv built into ${INSTALL_DIR}"
-	elog ""
-	elog "It is run by the user and group genai/genai."
-	elog "It may install quite a few dependencies on a first run - expect it to take some time."
-	elog "In order to run, please"
-	if use systemd; then
-	    elog "enable and run the swarmui.service systemd service ( e.g. sudo systemctl enable --now swarmui.service )."
-	    elog "Alternatively, you may"
-	fi
-	elog "run using a user \"genai\" the bash script /usr/bin/swarmui-web ( e.g. sudo -u genai /usr/bin/swarmui-web )."
-	elog ""
-	elog "Hope it works. Enjoy!"
-	if use systemd; then
-        systemctl daemon-reload
-	fi
+	"${EROOT}"/usr/bin/swarmui-setup setup || die
 }
 
 pkg_prerm() {
-    if use systemd; then
-        einfo "Stopping systemd services."
-        systemctl daemon-reload
-        systemctl stop swarmui.service
-        systemctl disable swarmui.service
-    fi
-    cd "${INSTALL_DIR}"
-    rm -rf dlbackend
-    rm -f configured
+	# Only on real removal: upgrades must neither disable the service nor
+	# throw away the build or the backend (what every upgrade did before).
+	[[ -n ${REPLACED_BY_VERSION} ]] && return 0
+
+	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+		einfo "Stopping and disabling swarmui.service."
+		systemctl stop swarmui.service 2>/dev/null
+		systemctl disable swarmui.service 2>/dev/null
+	fi
+	# Build output only, it can be rebuilt. Data, Models and Output stay.
+	rm -rf "${EROOT}${SWARMUI_DIR}"/src/bin "${EROOT}${SWARMUI_DIR}"/src/obj
 }
 
 pkg_postrm() {
-    if use desktop; then
-	    xdg_icon_cache_update
-	fi
-    if use systemd; then
-        einfo "Restarting systemd daemon."
-        systemctl daemon-reload
-    fi
-    if [[ -d "${EROOT}${INSTALL_DIR}" ]]; then
-        ewarn ""
-        ewarn "The directory \"${EROOT}${INSTALL_DIR}\" was not completely removed."
-        ewarn "If that is not the expected behaviour, please remove it manually."
-        ewarn ""
-    fi
-    if [[ -d "${EROOT}${CONFIG_DIR}" ]]; then
-        ewarn ""
-        ewarn "The uninstall action did not remove the configuration files."
-        ewarn "They were left intact here: \"${EROOT}${CONFIG_DIR}\""
-        ewarn ""
-    fi
+	xdg_pkg_postrm
+	[[ -n ${REPLACED_BY_VERSION} ]] && return 0
+
+	[[ -z ${ROOT} ]] && systemd_is_booted && systemctl daemon-reload
+	elog "Data, Models, Output and extensions were left in ${EROOT}${SWARMUI_DIR},"
+	elog "configuration in ${EROOT}/etc/swarmui. The ComfyUI instance 'swarmui' still"
+	elog "exists: comfyui-instance remove swarmui --purge"
+	elog "Remove the rest by hand if you want it gone."
 }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Terminal=false
+Exec=xdg-open http://localhost:7801
+Name=SwarmUI Web
+Comment=Open the local SwarmUI web interface
+Icon=swarmui-web
+Categories=Graphics;

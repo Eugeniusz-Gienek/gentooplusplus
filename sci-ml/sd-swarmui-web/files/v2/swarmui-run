@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Builds SwarmUI when needed, then runs it with the settings from
+# /etc/swarmui/env.conf. Replaces launch-linux.sh and launchtools/linux-*.sh,
+# which assume a git checkout and a .NET in the user's home.
+#   swarmui-run [--build-only] [extra SwarmUI arguments...]
+# Used by swarmui.service and /usr/bin/swarmui-web.
+# Part of sci-ml/sd-swarmui-web from the gentooplusplus overlay.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "${SW_LIBEXEC_DIR:-/usr/libexec/swarmui}/common.sh"
+
+build_only=no
+if [[ ${1-} == --build-only ]]; then
+	build_only=yes
+	shift
+fi
+
+# Never run SwarmUI as root: everything it writes would end up root-owned.
+if [[ $(id -u) -eq 0 && ${SW_USER} != root ]]; then
+	self=( "$(readlink -f "${BASH_SOURCE[0]}")" )
+	[[ ${build_only} == yes ]] && self+=( --build-only )
+	sw_as_user "${self[@]}" "$@"
+	exit $?
+fi
+
+sw_load_config
+sw_dotnet_env
+
+cd "${SW_DIR}" || sw_die "${SW_DIR} does not exist"
+[[ -w . ]] || sw_die "${SW_DIR} is not writable by $(id -un)"
+mkdir -p src/bin
+
+# One SwarmUI per install directory: it builds into src/bin and shares Data.
+exec 9>"${SW_DIR}/.swarmui.lock"
+if ! flock -n 9; then
+	if [[ ${build_only} == yes ]]; then
+		sw_warn "SwarmUI is running, so not building now. It rebuilds by itself on its next start."
+		exit 0
+	fi
+	sw_die "SwarmUI is already running from ${SW_DIR} (lock: ${SW_DIR}/.swarmui.lock)"
+fi
+
+# A build is due when there is none, when SwarmUI asked for one (it writes
+# src/bin/must_rebuild after installing or updating extensions), or when the
+# package changed since the last build.
+needs_build() {
+	[[ -f src/bin/live_release/SwarmUI.dll ]] || return 0
+	[[ -f src/bin/must_rebuild ]] && return 0
+	[[ $(cat src/bin/last_build 2>/dev/null) == "$(sw_package_version)" ]] || return 0
+	return 1
+}
+
+do_build() {
+	sw_info "building SwarmUI $(sw_package_version) with .NET SDK $(dotnet --version)"
+	if [[ -d src/bin/live_release ]]; then
+		rm -rf src/bin/live_release_backup
+		mv src/bin/live_release src/bin/live_release_backup
+	fi
+	rm -rf src/bin/extensions
+	rm -f src/bin/must_rebuild
+	if dotnet build src/SwarmUI.csproj --configuration Release -o ./src/bin/live_release \
+		&& [[ -f src/bin/live_release/SwarmUI.dll ]]; then
+		sw_package_version >src/bin/last_build
+		sw_info "build done"
+		return 0
+	fi
+	if [[ -f src/bin/live_release_backup/SwarmUI.dll ]]; then
+		sw_warn "build failed, going back to the previous build"
+		rm -rf src/bin/live_release
+		mv src/bin/live_release_backup src/bin/live_release
+		return 0
+	fi
+	sw_die "build failed and there is no previous build to fall back to"
+}
+
+if [[ ${build_only} == yes ]]; then
+	if needs_build; then do_build; else sw_info "build is up to date"; fi
+	exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Arguments. SwarmUI refuses a flag given twice, so anything on our own
+# command line replaces the same flag from env.conf instead of adding to it.
+# ---------------------------------------------------------------------------
+norm_flag() { local f=${1#--}; f=${f%%=*}; f=${f,,}; echo "${f//-/_}"; }
+
+declare -A cli_flags=()
+for a in "$@"; do
+	[[ ${a} == --* ]] && cli_flags[$(norm_flag "${a}")]=1
+done
+
+args=()
+add_arg() {
+	local flag=$1 value=${2-}
+	sw_hasval "${value}" || return 0
+	[[ -n ${cli_flags[$(norm_flag "${flag}")]+x} ]] && return 0
+	args+=( "${flag}" "${value}" )
+}
+
+# like the old runner: no launch mode set means "none" (no browser on a server)
+launch_mode=${SWARMUI_LAUNCH_MODE-}
+sw_hasval "${launch_mode}" || launch_mode=none
+add_arg --launch_mode "${launch_mode}"
+add_arg --host "${SWARMUI_HOST-}"
+add_arg --port "${SWARMUI_PORT-}"
+add_arg --user_id "${SWARMUI_USERID-}"
+add_arg --asp_loglevel "${SWARMUI_ASPLOGLEVEL-}"
+add_arg --loglevel "${SWARMUI_LOGLEVEL-}"
+add_arg --settings_file "${SWARMUI_SETTINGS-}"
+add_arg --lock_settings "${SWARMUI_LOCKSETTINGS-}"
+add_arg --data_dir "${SWARMUI_DATADIR-}"
+add_arg --backends_file "${SWARMUI_BACKENDSFILE-}"
+add_arg --ngrok_path "${SWARMUI_NGROK_PATH-}"
+add_arg --ngrok_basic_auth "${SWARMUI_NGROK_BASIC_AUTH-}"
+add_arg --cloudflared_path "${SWARMUI_CLOUDFLARED_PATH-}"
+add_arg --proxy_region "${SWARMUI_PROXY_REGION-}"
+add_arg --proxy_added_args "${SWARMUI_PROXY_ADDED_ARGS-}"
+add_arg --environment "${SWARMUI_ENVIRONMENT-}"
+
+if sw_hasval "${SWARMUI_EXTRA-}"; then
+	# Shell-style splitting, quotes allowed. env.conf is root-owned, so this
+	# is no worse than sourcing it.
+	# Don't repeat a flag that is set above or on the command line here:
+	# SwarmUI stops with "Duplicate command line flag".
+	extra=()
+	eval "extra=( ${SWARMUI_EXTRA} )"
+	args+=( "${extra[@]}" )
+fi
+args+=( "$@" )
+
+# Default env configuration, SwarmUI's settings handler overrides it.
+export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Production}"
+
+# Exit code 42 is SwarmUI asking for a restart (after updates, settings
+# changes or extension installs). Restart here, rebuilding if it asked to.
+while true; do
+	needs_build && do_build
+	rc=0
+	./src/bin/live_release/SwarmUI "${args[@]}" || rc=$?
+	[[ ${rc} -eq 42 ]] || exit "${rc}"
+	sw_info "SwarmUI asked for a restart"
+done

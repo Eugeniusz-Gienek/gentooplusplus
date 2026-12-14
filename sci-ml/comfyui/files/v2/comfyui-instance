@@ -17,7 +17,8 @@ usage() {
 	  create <name> [options]   add an instance and build its environment
 	      --backend B           nv, amd, amd2, amd3, intel, ipex or cpu
 	                            (default: the default instance's backend)
-	      --python P            interpreter, e.g. python3.13
+	      --python P            interpreter, e.g. python3.13, or uv:3.12 for one
+	                            that uv downloads (needs USE=uv)
 	                            (default: the default instance's Python)
 	      --port N              listen port (default: first free one from 8189)
 	      --listen IP           listen address (default: 127.0.0.1)
@@ -25,6 +26,8 @@ usage() {
 	                            level_zero:D for intel/ipex
 	      --own-models          own models folder instead of sharing
 	                            ${CU_DATA_ROOT}/models
+	      --own-venv            own environment instead of sharing the one
+	                            for this backend + Python
 	      --no-build            only write the config
 	  build <name> [--clean] [--upgrade-torch]
 	                            create or update the instance's environment
@@ -119,10 +122,14 @@ build_as_user() {
 	cu_load_instance "${name}"
 
 	local py stamp fresh=no
-	py=$(command -v "${CU_PYTHON}") || cu_die "instance '${name}': ${CU_PYTHON} is not installed"
 	stamp="${CU_VENV}/.comfyui-env"
 
 	mkdir -p "${CU_VENVS_DIR}/.tmp" "$(dirname "${CU_VENV}")"
+	if cu_is_uv_python "${CU_PYTHON}"; then
+		py=$(cu_uv_python "${CU_PYTHON}") || cu_die "instance '${name}': no ${CU_PYTHON} interpreter"
+	else
+		py=$(command -v "${CU_PYTHON}") || cu_die "instance '${name}': ${CU_PYTHON} is not installed"
+	fi
 	# One build per environment at a time (two instances can share it)
 	exec 8>"${CU_VENV}.lock"
 	if ! flock -n 8; then
@@ -253,7 +260,7 @@ cmd_sync() {
 
 cmd_list() {
 	local name
-	printf '%-14s %-6s %-11s %-6s %-14s %-9s %s\n' NAME BACKEND PYTHON PORT ENV STATE SERVICE
+	printf '%-14s %-6s %-14s %-6s %-14s %-9s %s\n' NAME BACKEND PYTHON PORT ENV STATE SERVICE
 	for name in $(cu_list_instances); do
 		(
 			cu_load_instance "${name}"
@@ -267,7 +274,7 @@ cmd_list() {
 			if have_systemd; then
 				service="$(systemctl is-active "$(unit_of "${name}")" 2>/dev/null || true)/$(systemctl is-enabled "$(unit_of "${name}")" 2>/dev/null || true)"
 			fi
-			printf '%-14s %-6s %-11s %-6s %-14s %-9s %s\n' \
+			printf '%-14s %-6s %-14s %-6s %-14s %-9s %s\n' \
 				"${name}" "${CU_BACKEND}" "${CU_PYTHON}" "${COMFYUI_PORT:-8188}" "${CU_ENV_NAME}" "${state}" "${service}"
 		) || printf '%-14s (broken config)\n' "${name}"
 	done
@@ -318,7 +325,7 @@ cmd_create() {
 	local conf="${CU_INSTANCE_CONF_DIR}/${name}.conf"
 	[[ ! -e ${conf} ]] || cu_die "instance '${name}' already exists (${conf})"
 
-	local backend="" python="" port="" listen=127.0.0.1 device="" own_models=no build=yes
+	local backend="" python="" port="" listen=127.0.0.1 device="" own_models=no own_venv=no build=yes
 	while [[ $# -gt 0 ]]; do
 		case $1 in
 			--backend) backend=${2:?--backend needs a value}; shift ;;
@@ -327,6 +334,7 @@ cmd_create() {
 			--listen) listen=${2:?--listen needs a value}; shift ;;
 			--device) device=${2:?--device needs a value}; shift ;;
 			--own-models) own_models=yes ;;
+			--own-venv) own_venv=yes ;;
 			--no-build) build=no ;;
 			*) cu_die "unknown option $1" ;;
 		esac
@@ -339,7 +347,11 @@ cmd_create() {
 	[[ -n ${python} ]] || python=${defaults#* }
 	backend=$(cu_normalize_backend "${backend}") || cu_die "unknown backend '${backend}'"
 	python=$(cu_resolve_python "${python}") || cu_die "Python '${python}' not found"
-	command -v "${python}" >/dev/null || cu_die "Python '${python}' not found"
+	if cu_is_uv_python "${python}"; then
+		command -v uv >/dev/null || cu_die "--python ${python} needs uv: emerge sci-ml/comfyui with USE=uv"
+	else
+		command -v "${python}" >/dev/null || cu_die "Python '${python}' not found"
+	fi
 	[[ -n ${port} ]] || port=$(next_free_port)
 	[[ ${port} =~ ^[0-9]+$ ]] || cu_die "invalid port '${port}'"
 
@@ -370,6 +382,10 @@ cmd_create() {
 		echo "COMFYUI_BACKEND=\"${backend}\""
 		echo "COMFYUI_PYTHON=\"${python}\""
 		echo "COMFYUI_BASE_DIRECTORY=\"${base}\""
+		if [[ ${own_venv} == yes ]]; then
+			echo "# not shared with other instances"
+			echo "COMFYUI_VENV=\"${CU_VENVS_DIR}/${name}-${backend}-$(cu_python_tag "${python}")\""
+		fi
 		if [[ ${own_models} == no ]]; then
 			echo "# shared with the default instance; comment out to use ${base}/models"
 			echo "COMFYUI_MODELS_DIRECTORY=\"${CU_DATA_ROOT}/models\""

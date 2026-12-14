@@ -9,6 +9,7 @@
 #   /opt/comfyui/venvs/<env>      Python venvs, one per backend + Python version,
 #                                 shared by every instance that uses that pair
 #   /opt/comfyui/instances/<name> base dir of every other instance
+#   /opt/comfyui/pythons          interpreters uv downloaded for COMFYUI_PYTHON="uv:X.Y"
 #   /etc/comfyui/env.conf         config of the default instance
 #   /etc/comfyui/instances/*.conf config of every other instance
 
@@ -22,6 +23,7 @@
 : "${CU_HOME:=/opt/genai}"
 
 CU_VENVS_DIR="${CU_DATA_ROOT}/venvs"
+CU_PYTHONS_DIR="${CU_DATA_ROOT}/pythons"
 CU_INSTANCES_DIR="${CU_DATA_ROOT}/instances"
 CU_INSTANCE_CONF_DIR="${CU_CONF_DIR}/instances"
 CU_PATH_VARS=( CU_CODE_DIR CU_DATA_ROOT CU_CONF_DIR CU_LIBEXEC_DIR CU_USER CU_GROUP CU_HOME )
@@ -59,7 +61,13 @@ cu_normalize_backend() {
 }
 
 # python3.13 -> python3.13 ; python3 -> whatever version it really is
+# uv:3.12, uv:python3.12 -> uv:python3.12 (an interpreter uv downloads and
+# keeps in /opt/comfyui/pythons, for versions the system no longer has)
 cu_resolve_python() {
+	if [[ ${1-} =~ ^uv:(python)?([0-9]+\.[0-9]+t?)$ ]]; then
+		echo "uv:python${BASH_REMATCH[2]}"
+		return 0
+	fi
 	local p=${1##*/}
 	if [[ $p =~ ^python[0-9]+\.[0-9]+t?$ ]]; then
 		echo "$p"
@@ -69,10 +77,39 @@ cu_resolve_python() {
 	"$1" -c 'import sys, sysconfig; print("python%d.%d%s" % (sys.version_info[0], sys.version_info[1], "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""))'
 }
 
-# python3.13 -> py313
+cu_is_uv_python() { [[ ${1-} == uv:* ]]; }
+
+# python3.13 -> py313 ; uv:python3.12 -> uv-py312 (so a uv venv never
+# collides with one built on the system's python3.12)
 cu_python_tag() {
-	[[ ${1-} =~ ^python([0-9]+)\.([0-9]+t?)$ ]] || return 1
-	echo "py${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+	local p=${1-} prefix=""
+	if cu_is_uv_python "$p"; then
+		prefix="uv-"
+		p=${p#uv:}
+	fi
+	[[ $p =~ ^python([0-9]+)\.([0-9]+t?)$ ]] || return 1
+	echo "${prefix}py${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+}
+
+# Prints the path of the uv-managed interpreter for uv:pythonX.Y, downloading
+# it into ${CU_PYTHONS_DIR} first if it is not there yet. Runs as genai.
+cu_uv_python() {
+	local want=${1#uv:} uv
+	want=${want#python}
+	uv=$(command -v uv) || cu_die "${1} needs uv: emerge sci-ml/comfyui with USE=uv (it pulls in dev-python/uv)"
+	export UV_PYTHON_INSTALL_DIR="${CU_PYTHONS_DIR}"
+	# --no-bin below keeps uv's pythonX.Y launchers out of genai's ~/.local/bin;
+	# this is the fallback for uv versions without it
+	export UV_PYTHON_BIN_DIR="${CU_PYTHONS_DIR}/bin"
+	export UV_NO_CONFIG=1
+	mkdir -p "${CU_PYTHONS_DIR}"
+	if ! "${uv}" python find --managed-python --no-python-downloads "${want}" >/dev/null 2>&1; then
+		cu_info "downloading Python ${want} with uv into ${CU_PYTHONS_DIR}" >&2
+		"${uv}" python install --no-bin "${want}" >&2 \
+			|| "${uv}" python install "${want}" >&2 \
+			|| cu_die "uv could not install Python ${want}"
+	fi
+	"${uv}" python find --managed-python --no-python-downloads "${want}"
 }
 
 cu_package_version() {
@@ -157,6 +194,7 @@ cu_as_user() {
 	local v
 	for v in "${CU_PATH_VARS[@]}" CU_DRY_RUN \
 		PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_CERT PIP_TRUSTED_HOST \
+		UV_PYTHON_INSTALL_MIRROR UV_SYSTEM_CERTS \
 		SSL_CERT_FILE REQUESTS_CA_BUNDLE \
 		http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY; do
 		[[ -n ${!v-} ]] && envv+=( "${v}=${!v}" )

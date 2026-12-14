@@ -6,18 +6,26 @@
 		<name>eugeniusz-gienek</name>
 		<description>If wannah reach - use Github issues system please.</description>
 	</maintainer>
+	<longdescription>
+		Since 0.9.8.4_p20261210 SwarmUI runs ComfyUI through an instance of
+		sci-ml/comfyui (named "swarmui", /etc/comfyui/instances/swarmui.conf),
+		bridged into /opt/swarmui/dlbackend/ComfyUI, on a Python that uv
+		downloads (3.12 by default). .NET comes from dev-dotnet/dotnet-sdk-bin.
+		Set up and repaired with swarmui-setup; launched by swarmui.service or
+		swarmui-web with the settings in /etc/swarmui/env.conf.
+	</longdescription>
 	<stabilize-allarches/>
 	<upstream>
 		<remote-id type="github">mcmonkeyprojects/SwarmUI</remote-id>
 	</upstream>
 	<use>
-		<flag name="nvidia">build for NVidia GPU, cuda-based</flag>
-		<flag name="amd">build for AMD GPU, ROCM-based</flag>
-		<flag name="amd_mae">enable experimental memory efficient attention on some AMD GPUs</flag>
-		<flag name="rdna2">build for AMD GPU (together with amd flag), for 6700, 6600 and maybe other RDNA2 or older</flag>
-		<flag name="rdna3">build for AMD GPU (together with amd flag), for AMD 7600 and maybe other RDNA3 cards</flag>
-		<flag name="cpu">build for CPU-generation only</flag>
-		<flag name="comfyui">build the built-in ComfyUI backend. If unselected, you will have to manually install backend later on.</flag>
+		<flag name="nvidia">ComfyUI instance uses NVidia GPUs (CUDA)</flag>
+		<flag name="amd">ComfyUI instance uses AMD GPUs (ROCm)</flag>
+		<flag name="amd_mae">Use PyTorch cross attention on AMD (experimental memory efficient attention)</flag>
+		<flag name="rdna2">AMD RDNA2 or older (6700, 6600...), sets HSA_OVERRIDE_GFX_VERSION=10.3.0, together with the amd flag</flag>
+		<flag name="rdna3">AMD RDNA3 (7600...), sets HSA_OVERRIDE_GFX_VERSION=11.0.0, together with the amd flag</flag>
+		<flag name="cpu">ComfyUI instance runs on the CPU only</flag>
+		<flag name="comfyui">Run ComfyUI through a <pkg>sci-ml/comfyui</pkg> instance bridged into SwarmUI. Without it, set up a backend yourself in SwarmUI (Server, Backends).</flag>
 		<flag name="intel">build for Intel GPU (XPU)
             Compatible Hardware ( https://docs.pytorch.org/docs/main/notes/get_start_xpu.html ):
             Intel® Arc A-Series Graphics (CodeName: Alchemist);
@@ -32,7 +40,7 @@
 		    Intel® Arc™ B-Series Graphics (Intel® Arc™ B580 [Verified], Intel® Arc™ B570);
             Intel® Data Center GPU Max Series [Verified];
             For GPUs newer than Intel® Core™ Ultra Processors with Intel® Arc™ Graphics (Meteor Lake) or Intel® Arc™ A-Series Graphics that aren't listed, please check the AOT documentation ( https://www.intel.com/content/www/us/en/docs/dpcpp-cpp-compiler/developer-guide-reference/2025-0/ahead-of-time-compilation.html ) to see if it is supported. If so, follow instructions in the source section above to compile from source.</flag>
-		<flag name="systemd">Create a systemd service "swarmui.service"</flag>
+		<flag name="systemd">Install swarmui.service</flag>
 		<flag name="desktop">Create a "desktop" file (browser launcher) and add an icon.</flag>
 	</use>
 </pkgmetadata>

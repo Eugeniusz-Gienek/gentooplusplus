@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Sets up and maintains the SwarmUI install from sci-ml/sd-swarmui-web.
+# Part of sci-ml/sd-swarmui-web from the gentooplusplus overlay.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "${SW_LIBEXEC_DIR:-/usr/libexec/swarmui}/common.sh"
+
+usage() {
+	cat <<-EOF
+	Usage: swarmui-setup [command]
+
+	  setup (default)   everything the package does after install, safe to repeat:
+	                    the ComfyUI instance and its environment, the bridge in
+	                    ${SW_BRIDGE_DIR}, settings for a fresh install,
+	                    and the SwarmUI build
+	  bridge            only (re)create the bridge
+	  build [--clean]   build SwarmUI now (--clean: drop the old build first)
+	  status            show what is set up
+
+	SwarmUI runs ComfyUI through the sci-ml/comfyui instance
+	"${SWARMUI_COMFY_INSTANCE:-swarmui}". Change its GPU backend, Python or
+	ComfyUI flags in /etc/comfyui/instances/${SWARMUI_COMFY_INSTANCE:-swarmui}.conf, then run:
+	  comfyui-instance build ${SWARMUI_COMFY_INSTANCE:-swarmui}
+	Don't start comfyui@swarmui.service as well: SwarmUI starts that instance.
+	EOF
+}
+
+need_root() {
+	[[ $(id -u) -eq 0 ]] || sw_die "'$1' needs root"
+}
+
+load_comfy() {
+	[[ -r ${CU_LIBEXEC_DIR}/common.sh ]] || sw_die "sci-ml/comfyui is not installed"
+	# shellcheck source=/dev/null
+	source "${CU_LIBEXEC_DIR}/common.sh"
+}
+
+# ---------------------------------------------------------------------------
+# The ComfyUI instance SwarmUI drives
+# ---------------------------------------------------------------------------
+ensure_instance() {
+	local name=${SWARMUI_COMFY_INSTANCE} conf
+	conf="${CU_INSTANCE_CONF_DIR}/${name}.conf"
+	if [[ ! -e ${conf} ]]; then
+		sw_info "creating ComfyUI instance '${name}' (${SWARMUI_COMFY_BACKEND}, ${SWARMUI_COMFY_PYTHON}) for SwarmUI"
+		# Own environment: SwarmUI pip-installs and pins packages in there,
+		# which must not leak into other instances.
+		comfyui-instance create "${name}" \
+			--backend "${SWARMUI_COMFY_BACKEND}" \
+			--python "${SWARMUI_COMFY_PYTHON}" \
+			--own-venv --no-build
+		sw_info "(ignore the comfyui@${name}.service hint above: SwarmUI starts this instance itself)"
+		{
+			echo
+			echo "# Added by sci-ml/sd-swarmui-web. SwarmUI starts this instance itself"
+			echo "# (do not enable comfyui@${name}.service), passes its own --port, and"
+			echo "# picks the GPU with its backend's GPU_ID setting, so leave"
+			echo "# COMFYUI_CUDA_DEVICE unset here."
+			if sw_truthy "${SWARMUI_COMFY_AMD_MAE}"; then
+				echo "COMFYUI_AMD_MAE=\"yes\""
+			fi
+		} >>"${conf}"
+	else
+		sw_info "ComfyUI instance '${name}' exists (${conf}), keeping its settings"
+	fi
+	if ! comfyui-instance build "${name}"; then
+		sw_warn "the environment of ComfyUI instance '${name}' could not be built."
+		sw_warn "Fix the cause, then run: comfyui-instance build ${name}"
+		return 1
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# SwarmUI settings. Only written when the files do not exist yet, so the web
+# installer is skipped on fresh installs and existing setups stay as they are.
+# ---------------------------------------------------------------------------
+as_user_write() {
+	# shellcheck disable=SC2016  # $1 is for the inner sh
+	sw_as_user sh -c 'cat > "$1"' sh "$1"
+}
+
+first_settings() {
+	if sw_hasval "${SWARMUI_DATADIR-}" || sw_hasval "${SWARMUI_SETTINGS-}" || sw_hasval "${SWARMUI_BACKENDSFILE-}"; then
+		sw_info "custom data/settings/backends paths in ${SW_CONF_FILE}: not touching SwarmUI's settings"
+		return 0
+	fi
+	local settings="${SW_DIR}/Data/Settings.fds" backends="${SW_DIR}/Data/Backends.fds"
+	sw_as_user mkdir -p "${SW_DIR}/Data"
+
+	if [[ ! -e ${settings} ]]; then
+		sw_info "writing first settings to ${settings} (the web installer is not needed)"
+		as_user_write "${settings}" <<-EOF
+		# Written by swarmui-setup (sci-ml/sd-swarmui-web) for a fresh install.
+		# SwarmUI fills in everything else when it saves its settings.
+		IsInstalled: true
+		InstallDate: $(date +%F)
+		InstallVersion: $(sw_package_version)
+		LaunchMode: none
+		Maintenance:
+		    CheckForUpdates: false
+		    AutoPullDevUpdates: false
+		UI:
+		    OverrideWelcomeMessage: <h2>SwarmUI from the gentooplusplus overlay</h2><p>Launch settings are in /etc/swarmui/env.conf, the ComfyUI backend is the sci-ml/comfyui instance ${SWARMUI_COMFY_INSTANCE}.</p>
+		EOF
+	else
+		# Packaged installs update through Portage. SwarmUI's update check only
+		# offers a git pull that cannot work here.
+		sw_as_user sed -i -e 's/^\([[:space:]]*CheckForUpdates:\) true$/\1 false/' \
+			-e 's/^\([[:space:]]*AutoPullDevUpdates:\) true$/\1 false/' "${settings}"
+	fi
+
+	if sw_truthy "${SWARMUI_COMFY_BRIDGE}"; then
+		if [[ ! -e ${backends} ]]; then
+			sw_info "writing the ComfyUI backend to ${backends}"
+			as_user_write "${backends}" <<-EOF
+			# Written by swarmui-setup (sci-ml/sd-swarmui-web) for a fresh install.
+			0:
+			    type: comfyui_selfstart
+			    title: ComfyUI (sci-ml/comfyui instance ${SWARMUI_COMFY_INSTANCE})
+			    enabled: true
+			    settings:
+			        StartScript: dlbackend/ComfyUI/main.py
+			        AutoUpdate: false
+			        UpdateManagedNodes: false
+			        FrontendVersion: None
+			        GPU_ID: 0
+			EOF
+		else
+			# ComfyUI is updated by Portage. A git pull in the bridge folder
+			# would only fail on every backend start.
+			if grep -Eq '^[[:space:]]*AutoUpdate: (true|aggressive)$' "${backends}"; then
+				sw_info "switching ComfyUI auto-update off in ${backends}"
+				sw_as_user sed -i -E 's/^([[:space:]]*AutoUpdate:) (true|aggressive)$/\1 false/' "${backends}"
+			fi
+		fi
+	fi
+}
+
+# ---------------------------------------------------------------------------
+cmd_setup() {
+	need_root setup
+	local failed=no
+	if sw_truthy "${SWARMUI_COMFY_BRIDGE}"; then
+		load_comfy
+		ensure_instance || failed=yes
+		"${SW_LIBEXEC_DIR}/swarmui-bridge" || failed=yes
+	else
+		sw_info "SWARMUI_COMFY_BRIDGE is off: set up a ComfyUI backend yourself in SwarmUI (Server -> Backends)"
+	fi
+	first_settings
+	"${SW_LIBEXEC_DIR}/swarmui-run" --build-only || failed=yes
+	[[ ${failed} == no ]] || { sw_warn "setup finished with problems, see above"; return 1; }
+	sw_info "setup done"
+}
+
+cmd_build() {
+	need_root build
+	if [[ ${1-} == --clean ]]; then
+		sw_info "dropping the old build"
+		sw_as_user rm -rf "${SW_DIR}/src/bin/live_release" "${SW_DIR}/src/bin/live_release_backup" "${SW_DIR}/src/bin/extensions" "${SW_DIR}/src/obj"
+	fi
+	sw_as_user touch "${SW_DIR}/src/bin/must_rebuild"
+	"${SW_LIBEXEC_DIR}/swarmui-run" --build-only
+}
+
+cmd_status() {
+	echo "package:      $(sw_package_version)"
+	echo "install dir:  ${SW_DIR}"
+	echo "config:       ${SW_CONF_FILE}$([[ -e ${SW_CONF_FILE} ]] || echo ' (not present, using defaults)')"
+	echo "built:        $(cat "${SW_DIR}/src/bin/last_build" 2>/dev/null || echo no)"
+	echo ".NET SDK:     $("${SW_DOTNET_ROOT}/dotnet" --version 2>/dev/null || echo "missing (${SW_DOTNET_ROOT})")"
+	if sw_truthy "${SWARMUI_COMFY_BRIDGE}"; then
+		echo "bridge:       ${SW_BRIDGE_DIR} -> instance $(cat "${SW_BRIDGE_DIR}/.comfyui-instance" 2>/dev/null || echo '(not set up)')"
+		if command -v comfyui-instance >/dev/null; then
+			echo
+			comfyui-instance show "${SWARMUI_COMFY_INSTANCE}" || true
+		fi
+	else
+		echo "bridge:       off (SWARMUI_COMFY_BRIDGE)"
+	fi
+}
+
+# ---------------------------------------------------------------------------
+sw_load_config
+cmd=${1:-setup}
+[[ $# -gt 0 ]] && shift
+case ${cmd} in
+	setup)  cmd_setup ;;
+	bridge) need_root bridge; "${SW_LIBEXEC_DIR}/swarmui-bridge" ;;
+	build)  cmd_build "$@" ;;
+	status) cmd_status ;;
+	help|-h|--help) usage ;;
+	*) usage >&2; exit 1 ;;
+esac

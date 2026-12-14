@@ -34,6 +34,7 @@
 			(its last release, wheels only up to Python 3.13): Arc A-Series (A770 verified, A750, A580,
 			A770M, A730M, A550M), Arc B-Series (B580 verified, B570), Data Center GPU Max.
 			Prefer the intel flag unless you need IPEX.</flag>
+		<flag name="uv">Allow COMFYUI_PYTHON="uv:X.Y": environments on a Python that <pkg>dev-python/uv</pkg> downloads, for versions Gentoo no longer ships</flag>
 		<flag name="systemd">Install comfyui.service (default instance) and comfyui@.service (other instances)</flag>
 		<flag name="desktop">Create a "desktop" file (browser launcher) and add an icon.</flag>
 	</use>

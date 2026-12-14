@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# (Re)creates /opt/swarmui/dlbackend/ComfyUI, the folder SwarmUI's ComfyUI
+# backend points at, as a bridge to a sci-ml/comfyui instance:
+#   main.py           -> comfy-bridge.py (hands over to comfyui-run)
+#   venv              -> the instance's environment (SwarmUI pip-installs its
+#                        extra packages there and reads its Python version)
+#   requirements.txt  -> ComfyUI's own (SwarmUI checks it against the venv)
+#   input, output     -> the instance's folders (SwarmUI reads results there)
+#   .comfyui-instance    name of the instance
+# Runs as root (drops to genai) or as genai. The instance itself has to exist
+# already: swarmui-setup creates it, as root.
+# Part of sci-ml/sd-swarmui-web from the gentooplusplus overlay.
+set -euo pipefail
+
+# shellcheck source=common.sh
+source "${SW_LIBEXEC_DIR:-/usr/libexec/swarmui}/common.sh"
+
+if [[ $(id -u) -eq 0 && ${SW_USER} != root ]]; then
+	sw_as_user "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
+	exit $?
+fi
+
+sw_load_config
+sw_truthy "${SWARMUI_COMFY_BRIDGE}" || { sw_info "SWARMUI_COMFY_BRIDGE is off, leaving ${SW_BRIDGE_DIR} alone"; exit 0; }
+
+[[ -r ${CU_LIBEXEC_DIR}/common.sh ]] || sw_die "sci-ml/comfyui is not installed (no ${CU_LIBEXEC_DIR}/common.sh)"
+# shellcheck source=/dev/null
+source "${CU_LIBEXEC_DIR}/common.sh"
+
+name=${SWARMUI_COMFY_INSTANCE}
+[[ -r ${CU_INSTANCE_CONF_DIR}/${name}.conf ]] \
+	|| sw_die "ComfyUI instance '${name}' does not exist yet; run as root: swarmui-setup"
+info=$( (cu_load_instance "${name}"; echo "${CU_VENV}"; echo "${CU_BASE}") ) || exit 1
+venv=$(sed -n 1p <<<"${info}")
+base=$(sed -n 2p <<<"${info}")
+
+[[ -x ${venv}/bin/python3 ]] || sw_warn "the environment ${venv} is not built yet (comfyui-instance build ${name})"
+
+dir=${SW_BRIDGE_DIR}
+mkdir -p "${dir%/*}"
+
+# A real ComfyUI checkout from the old layout (its own venv, git, code) goes
+# aside, not away: it may hold custom nodes someone still wants.
+if [[ -e ${dir} && ! -f ${dir}/.comfyui-instance ]]; then
+	if [[ -n $(ls -A "${dir}" 2>/dev/null) ]]; then
+		old="${dir}.old-$(date +%Y%m%d-%H%M%S)"
+		sw_warn "moving the old ComfyUI install ${dir} to ${old}"
+		sw_warn "(custom nodes from there can go to ${base}/custom_nodes; delete the rest when you're done)"
+		mv "${dir}" "${old}"
+	else
+		rmdir "${dir}"
+	fi
+fi
+mkdir -p "${dir}"
+
+link() {
+	local target=$1 link_name=$2
+	if [[ -L ${link_name} ]]; then
+		[[ $(readlink "${link_name}") == "${target}" ]] && return 0
+		rm -f "${link_name}"
+	elif [[ -e ${link_name} ]]; then
+		sw_die "${link_name} exists and is not a link, not touching it"
+	fi
+	ln -s "${target}" "${link_name}"
+}
+
+link "${SW_LIBEXEC_DIR}/comfy-bridge.py" "${dir}/main.py"
+link "${venv}" "${dir}/venv"
+link "${CU_CODE_DIR}/requirements.txt" "${dir}/requirements.txt"
+mkdir -p "${base}/input" "${base}/output"
+link "${base}/input" "${dir}/input"
+link "${base}/output" "${dir}/output"
+printf '%s\n' "${name}" >"${dir}/.comfyui-instance"
+
+sw_info "bridge ${dir} -> ComfyUI instance '${name}' (${venv})"

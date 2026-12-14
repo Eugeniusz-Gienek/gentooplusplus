@@ -29,7 +29,7 @@ SLOT="0"
 
 # The GPU flags pick the backend of the "default" instance. More instances,
 # with any backend or Python version, are added with comfyui-instance.
-IUSE="amd amd_mae cpu desktop intel ipex nvidia rdna2 rdna3 systemd"
+IUSE="amd amd_mae cpu desktop intel ipex nvidia rdna2 rdna3 systemd uv"
 REQUIRED_USE="
 	${PYTHON_REQUIRED_USE}
 	^^ ( nvidia amd intel ipex cpu )
@@ -47,6 +47,7 @@ RDEPEND="
 	net-misc/curl
 	net-misc/wget
 	sys-apps/util-linux
+	uv? ( dev-python/uv )
 	nvidia? (
 		>=dev-util/nvidia-cuda-toolkit-12.8.0
 		dev-libs/cudnn
@@ -78,7 +79,7 @@ src_install() {
 	# It is the base directory of the default instance.
 	insinto "${COMFYUI_DATA}"
 	doins -r models input output custom_nodes
-	keepdir "${COMFYUI_DATA}"/{user,venvs,instances}
+	keepdir "${COMFYUI_DATA}"/{user,venvs,instances,pythons}
 	fowners -R genai:genai "${COMFYUI_DATA}"
 
 	# Backend and Python of the default instance, from USE flags
@@ -256,6 +257,10 @@ pkg_prerm() {
 	if [[ -d ${EROOT}${COMFYUI_DATA}/venvs ]]; then
 		einfo "Removing the Python environments in ${EROOT}${COMFYUI_DATA}/venvs (they can be rebuilt)."
 		find "${EROOT}${COMFYUI_DATA}"/venvs -mindepth 1 -maxdepth 1 ! -name '.keep*' -exec rm -rf {} +
+	fi
+	if [[ -d ${EROOT}${COMFYUI_DATA}/pythons ]]; then
+		einfo "Removing the uv-managed interpreters in ${EROOT}${COMFYUI_DATA}/pythons (they can be downloaded again)."
+		find "${EROOT}${COMFYUI_DATA}"/pythons -mindepth 1 -maxdepth 1 ! -name '.keep*' -exec rm -rf {} +
 	fi
 }
 

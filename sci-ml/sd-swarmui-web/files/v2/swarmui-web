@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs SwarmUI (same as swarmui.service does). Extra arguments are passed on
+# to SwarmUI and replace the same settings from /etc/swarmui/env.conf.
+exec "${SW_LIBEXEC_DIR:-/usr/libexec/swarmui}/swarmui-run" "$@"
