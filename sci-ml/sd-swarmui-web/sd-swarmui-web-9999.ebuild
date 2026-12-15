@@ -121,10 +121,15 @@ src_prepare() {
 }
 
 src_install() {
-	local version=${PVR}
+	local version=${PVR} srchash
 	if [[ ${PV} == 9999 ]]; then
 		version+="-${EGIT_VERSION:0:12}"
 	fi
+	# swarmui-run rebuilds SwarmUI whenever this string changes. The hash of
+	# the (patched) sources makes it change with them too: a live reinstall
+	# on the same upstream commit, or a change on the ebuild side.
+	srchash=$(find src -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum) || die
+	version+="-${srchash:0:12}"
 
 	# SwarmUI compiles itself into src/bin and keeps Data, Models, Output and
 	# extensions next to its code, so the whole tree stays genai's.
