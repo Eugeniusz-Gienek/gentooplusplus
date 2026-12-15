@@ -77,6 +77,24 @@ cu_resolve_python() {
 	"$1" -c 'import sys, sysconfig; print("python%d.%d%s" % (sys.version_info[0], sys.version_info[1], "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""))'
 }
 
+# Telemetry switches for ComfyUI and the libraries it pulls in, each only
+# where it isn't set already (a deliberate choice in the environment wins).
+#   DO_NOT_TRACK                generic opt-out, honoured by several libraries
+#   HF_HUB_DISABLE_TELEMETRY    huggingface_hub, transformers, diffusers
+#   YOLO_OFFLINE                ultralytics (SwarmUI's YOLO segmentation): no
+#                               Google Analytics events, no DNS probes, no pip
+#                               installs at runtime; model files still load
+#   GRADIO_ANALYTICS_ENABLED    gradio, if a custom node uses it
+#   NO_ALBUMENTATIONS_UPDATE    albumentations' PyPI version check at import
+cu_privacy_env() {
+	: "${DO_NOT_TRACK:=1}"
+	: "${HF_HUB_DISABLE_TELEMETRY:=1}"
+	: "${YOLO_OFFLINE:=true}"
+	: "${GRADIO_ANALYTICS_ENABLED:=False}"
+	: "${NO_ALBUMENTATIONS_UPDATE:=1}"
+	export DO_NOT_TRACK HF_HUB_DISABLE_TELEMETRY YOLO_OFFLINE GRADIO_ANALYTICS_ENABLED NO_ALBUMENTATIONS_UPDATE
+}
+
 cu_is_uv_python() { [[ ${1-} == uv:* ]]; }
 
 # python3.13 -> py313 ; uv:python3.12 -> uv-py312 (so a uv venv never

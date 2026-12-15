@@ -153,6 +153,14 @@ first_settings() {
 				sw_info "switching ComfyUI auto-update off in ${backends}"
 				sw_as_user sed -i -E 's/^([[:space:]]*AutoUpdate:) (true|aggressive)$/\1 false/I' "${backends}"
 			fi
+			# Any other value makes ComfyUI fetch an editor from GitHub on every
+			# start, which cannot even be saved into the read-only ComfyUI here
+			# (it falls back to the installed one); "LatestSwarmValidated" also
+			# pip-pins an older editor into the venv. "None" = the installed one.
+			if grep -Eqi '^[[:space:]]*FrontendVersion: (Latest|LatestSwarmValidated|Legacy)$' "${backends}"; then
+				sw_info "switching the ComfyUI editor to the installed one (FrontendVersion: None) in ${backends}"
+				sw_as_user sed -i -E 's/^([[:space:]]*FrontendVersion:) (Latest|LatestSwarmValidated|Legacy)$/\1 None/I' "${backends}"
+			fi
 		fi
 	fi
 }

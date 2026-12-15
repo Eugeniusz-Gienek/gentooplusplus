@@ -107,7 +107,7 @@ src_install() {
 	echo "${PVR}" > "${T}"/package-version || die
 
 	insinto /usr/libexec/comfyui
-	doins "${FILESDIR}"/v2/common.sh "${T}"/default-instance.env "${T}"/package-version
+	doins "${FILESDIR}"/v2/common.sh "${FILESDIR}"/v2/frontend-privacy.py "${T}"/default-instance.env "${T}"/package-version
 	exeinto /usr/libexec/comfyui
 	doexe "${FILESDIR}"/v2/comfyui-run
 
