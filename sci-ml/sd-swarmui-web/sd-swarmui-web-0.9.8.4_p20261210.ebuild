@@ -291,6 +291,22 @@ pkg_preinst() {
 	# the old layout has its runner in the install dir
 	SWARMUI_FROM_LEGACY=
 	[[ -e ${EROOT}${SWARMUI_DIR}/swarmui_runner.sh ]] && SWARMUI_FROM_LEGACY=1
+
+	# Those old versions also delete ${SWARMUI_DIR}/dlbackend (their ComfyUI
+	# checkout with its venv and custom nodes) in their pkg_prerm, which runs
+	# after this. Rename it out of their reach first: same filesystem, so no
+	# copying, however big the venv. pkg_postinst sets up the bridge anew.
+	SWARMUI_SAVED_DLBACKEND=
+	local dl="${EROOT}${SWARMUI_DIR}/dlbackend"
+	if [[ -n ${SWARMUI_FROM_LEGACY} && -d ${dl} && -n $(ls -A "${dl}" 2>/dev/null) ]]; then
+		local saved="${dl}.old-$(date +%Y%m%d-%H%M%S)"
+		if mv "${dl}" "${saved}"; then
+			SWARMUI_SAVED_DLBACKEND=${saved}
+			einfo "Moved the old ${dl} to ${saved}, out of reach of the old version's cleanup."
+		else
+			ewarn "Could not move ${dl} aside; the old version's cleanup will delete it."
+		fi
+	fi
 }
 
 pkg_postinst() {
@@ -346,10 +362,17 @@ pkg_postinst() {
 	fi
 	if [[ -n ${SWARMUI_FROM_LEGACY} ]]; then
 		elog ""
-		elog "Upgrading from the old layout: the old version removed dlbackend/ on its way"
-		elog "out, as it always did. The bridge took the same place, so existing backend"
-		elog "settings pointing at dlbackend/ComfyUI/main.py keep working. .NET now comes"
-		elog "from dev-dotnet/dotnet-sdk-bin; /opt/genai/.dotnet is unused and can go."
+		elog "Upgraded from the old layout. The ComfyUI bridge took the place of the old"
+		elog "dlbackend/ComfyUI, so backend settings pointing at dlbackend/ComfyUI/main.py"
+		elog "keep working. .NET now comes from dev-dotnet/dotnet-sdk-bin; /opt/genai/.dotnet"
+		elog "is unused and can go."
+	fi
+	if [[ -n ${SWARMUI_SAVED_DLBACKEND} ]]; then
+		ewarn "Your old dlbackend (previous ComfyUI install: code, venv, custom nodes) is kept as"
+		ewarn "  ${SWARMUI_SAVED_DLBACKEND}"
+		ewarn "Custom nodes you still want: move them from its ComfyUI/custom_nodes to"
+		ewarn "  /opt/comfyui/instances/swarmui/custom_nodes"
+		ewarn "then delete the rest; the old venv alone takes several GB."
 	fi
 }
 
