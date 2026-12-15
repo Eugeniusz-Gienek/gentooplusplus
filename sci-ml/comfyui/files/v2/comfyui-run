@@ -235,10 +235,24 @@ fi
 [[ -w ${CU_BASE} ]] || cu_die "base directory ${CU_BASE} is not writable by $(id -un)"
 cd "${CU_BASE}"
 
-# One process per instance. Two instances on the same base directory would
-# also delete each other's temp folder, so the lock lives there.
-exec 9>"${CU_BASE}/.comfyui-instance.lock"
-flock -n 9 || cu_die "instance '${name}' is already running (lock: ${CU_BASE}/.comfyui-instance.lock)"
+# One process per instance: ComfyUI empties its temp folder when it starts,
+# so two processes on one base directory would wipe each other's files.
+# A caller that runs several processes of one instance on purpose (SwarmUI's
+# bridge, one per backend) sets CU_RUN_SLOT: each slot gets its own lock
+# and its own temp folder, everything else stays shared.
+slot=${CU_RUN_SLOT:-}
+if [[ -n ${slot} ]]; then
+	[[ ${slot} =~ ^[A-Za-z0-9_-]+$ ]] || cu_die "invalid CU_RUN_SLOT '${slot}'"
+	slot_base=${COMFYUI_TEMP_DIRECTORY:-}
+	cu_hasval "${slot_base}" || slot_base=${CU_BASE}
+	mkdir -p "${slot_base}/slots/${slot}"
+	cmd+=( --temp-directory "${slot_base}/slots/${slot}" )
+	lockfile="${CU_BASE}/.comfyui-instance.${slot}.lock"
+else
+	lockfile="${CU_BASE}/.comfyui-instance.lock"
+fi
+exec 9>"${lockfile}"
+flock -n 9 || cu_die "instance '${name}'${slot:+ (slot ${slot})} is already running (lock: ${lockfile})"
 
 # Privacy (COMFYUI_PRIVACY, on unless set to no): telemetry switches for
 # ComfyUI and its libraries, and frontend-privacy.py, which neutralises
@@ -249,11 +263,14 @@ if ! cu_hasval "${COMFYUI_PRIVACY:-}" || cu_truthy "${COMFYUI_PRIVACY}"; then
 	user_dir=${COMFYUI_USER_DIRECTORY:-}
 	cu_hasval "${user_dir}" || user_dir="${CU_BASE}/user"
 	if [[ -r ${CU_LIBEXEC_DIR}/frontend-privacy.py ]]; then
-		"${CU_VENV}/bin/python" -I "${CU_LIBEXEC_DIR}/frontend-privacy.py" \
-			--settings "${user_dir}/default/comfy.settings.json" \
+		# Slots of one instance start in parallel: one patcher at a time.
+		( flock -w 120 8 || true
+		  "${CU_VENV}/bin/python" -I "${CU_LIBEXEC_DIR}/frontend-privacy.py" \
+			--settings "${user_dir}/default/comfy.settings.json"
+		) 8>"${CU_VENV}/.comfyui-privacy.lock" \
 			|| cu_warn "editor privacy tweaks failed (see above), starting anyway"
 	fi
 fi
 
-cu_info "starting instance '${name}' (${CU_BACKEND}, ${CU_PYTHON}, ${CU_ENV_NAME})"
+cu_info "starting instance '${name}'${slot:+, slot ${slot}} (${CU_BACKEND}, ${CU_PYTHON}, ${CU_ENV_NAME})"
 exec "${cmd[@]}"

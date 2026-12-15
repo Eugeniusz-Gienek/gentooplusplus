@@ -23,6 +23,10 @@ usage() {
 	ComfyUI flags in /etc/comfyui/instances/${SWARMUI_COMFY_INSTANCE:-swarmui}.conf, then run:
 	  comfyui-instance build ${SWARMUI_COMFY_INSTANCE:-swarmui}
 	Don't start comfyui@swarmui.service as well: SwarmUI starts that instance.
+
+	More GPUs: in SwarmUI, Server -> Backends -> add "ComfyUI Self-Starting" and
+	set its GPU_ID; StartScript is prefilled with the bridge. Any number of
+	backends can share it, also several on one GPU (each gets its own slot).
 	EOF
 }
 

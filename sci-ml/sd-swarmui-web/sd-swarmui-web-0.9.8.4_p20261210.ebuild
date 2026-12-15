@@ -127,6 +127,17 @@ src_prepare() {
             VaryID += ".PKG-" + pkgVersion;
         }'
 
+	# Defaults for a ComfyUI backend added in Server -> Backends: the bridge as
+	# StartScript, and the installed editor. More GPUs (or more backends on
+	# one GPU) are then: add a "ComfyUI Self-Starting" backend, set GPU_ID.
+	local selfstart=src/BuiltinExtensions/ComfyUIBackend/ComfyUISelfStartBackend.cs
+	swarmui_replace ${selfstart} \
+		'        public string StartScript = "";' \
+		'        public string StartScript = "dlbackend/ComfyUI/main.py";'
+	swarmui_replace ${selfstart} \
+		'        public string FrontendVersion = "LatestSwarmValidated";' \
+		'        public string FrontendVersion = "None";'
+
 	# A "Restart Server" button next to "Shutdown Server". Upstream can only
 	# restart through "Update and Restart" with "Force Restart", which also
 	# forces a full rebuild. This one only asks for a restart (exit code 42,
@@ -350,6 +361,10 @@ pkg_postinst() {
 		elog "Run it with:  systemctl enable --now swarmui.service"
 		elog "          or: swarmui-web  (as root or genai)"
 		elog "Status:       swarmui-setup status"
+		elog ""
+		elog "More GPUs: Server -> Backends -> add a \"ComfyUI Self-Starting\" backend and set"
+		elog "its GPU_ID (StartScript is prefilled). Any number, also several on one GPU;"
+		elog "they share the code, venv and models, each gets its own temp folder."
 		elog ""
 		elog "A new install lists models from SwarmUI's own ${SWARMUI_DIR}/Models and from"
 		elog "the ComfyUI instance's folder (/opt/comfyui/models), ComfyUI folder names"
