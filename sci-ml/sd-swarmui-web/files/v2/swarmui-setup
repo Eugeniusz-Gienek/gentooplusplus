@@ -88,8 +88,27 @@ first_settings() {
 	local settings="${SW_DIR}/Data/Settings.fds" backends="${SW_DIR}/Data/Backends.fds"
 	sw_as_user mkdir -p "${SW_DIR}/Data"
 
+	# Models of the bridged ComfyUI instance (normally /opt/comfyui/models).
+	# Added after SwarmUI's own defaults, never instead of them: downloads
+	# still go to Models/, and every folder plain SwarmUI looks in stays.
+	local comfy_models="" paths=""
+	if sw_truthy "${SWARMUI_COMFY_BRIDGE}" && declare -F cu_load_instance >/dev/null; then
+		comfy_models=$( (cu_load_instance "${SWARMUI_COMFY_INSTANCE}" \
+			&& echo "${COMFYUI_MODELS_DIRECTORY:-${CU_DATA_ROOT}/models}") 2>/dev/null ) || comfy_models=""
+	fi
+	if [[ -n ${comfy_models} ]]; then
+		paths=$(printf '%s\n' \
+			"Paths:" \
+			"    ModelRoot: Models;${comfy_models}" \
+			"    SDModelFolder: Stable-Diffusion;checkpoints" \
+			"    SDLoraFolder: Lora;loras" \
+			"    SDVAEFolder: VAE;vae" \
+			"    SDEmbeddingFolder: Embeddings;embeddings")
+	fi
+
 	if [[ ! -e ${settings} ]]; then
 		sw_info "writing first settings to ${settings} (the web installer is not needed)"
+		[[ -n ${comfy_models} ]] && sw_info "models: SwarmUI's own Models/ plus ${comfy_models}"
 		as_user_write "${settings}" <<-EOF
 		# Written by swarmui-setup (sci-ml/sd-swarmui-web) for a fresh install.
 		# SwarmUI fills in everything else when it saves its settings.
@@ -102,6 +121,7 @@ first_settings() {
 		    AutoPullDevUpdates: false
 		UI:
 		    OverrideWelcomeMessage: <h2>SwarmUI from the gentooplusplus overlay</h2><p>Launch settings are in /etc/swarmui/env.conf, the ComfyUI backend is the sci-ml/comfyui instance ${SWARMUI_COMFY_INSTANCE}.</p>
+		${paths}
 		EOF
 	else
 		# Packaged installs update through Portage. SwarmUI's update check only
