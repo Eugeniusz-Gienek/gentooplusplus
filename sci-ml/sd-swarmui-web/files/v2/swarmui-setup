@@ -126,8 +126,8 @@ first_settings() {
 	else
 		# Packaged installs update through Portage. SwarmUI's update check only
 		# offers a git pull that cannot work here.
-		sw_as_user sed -i -e 's/^\([[:space:]]*CheckForUpdates:\) true$/\1 false/' \
-			-e 's/^\([[:space:]]*AutoPullDevUpdates:\) true$/\1 false/' "${settings}"
+		sw_as_user sed -i -e 's/^\([[:space:]]*CheckForUpdates:\) true$/\1 false/I' \
+			-e 's/^\([[:space:]]*AutoPullDevUpdates:\) true$/\1 false/I' "${settings}"
 	fi
 
 	if sw_truthy "${SWARMUI_COMFY_BRIDGE}"; then
@@ -149,9 +149,9 @@ first_settings() {
 		else
 			# ComfyUI is updated by Portage. A git pull in the bridge folder
 			# would only fail on every backend start.
-			if grep -Eq '^[[:space:]]*AutoUpdate: (true|aggressive)$' "${backends}"; then
+			if grep -Eqi '^[[:space:]]*AutoUpdate: (true|aggressive)$' "${backends}"; then
 				sw_info "switching ComfyUI auto-update off in ${backends}"
-				sw_as_user sed -i -E 's/^([[:space:]]*AutoUpdate:) (true|aggressive)$/\1 false/' "${backends}"
+				sw_as_user sed -i -E 's/^([[:space:]]*AutoUpdate:) (true|aggressive)$/\1 false/I' "${backends}"
 			fi
 		fi
 	fi

@@ -19,6 +19,7 @@ else
 	# Upstream has not tagged a release since 0.9.8-Beta (Feb 2026), so this is
 	# a snapshot of master; 0.9.8.4 is the version in src/SwarmUI.csproj.
 	SWARMUI_COMMIT="a62f90db92a3409f269604da95f17b9b6b453c7f"
+	SWARMUI_COMMIT_DATE="2026-12-10 21:11:45 -0800"
 	SRC_URI="https://github.com/mcmonkeyprojects/SwarmUI/archive/${SWARMUI_COMMIT}.tar.gz -> ${P}.gh.tar.gz"
 	S="${WORKDIR}/SwarmUI-${SWARMUI_COMMIT}"
 	KEYWORDS="~amd64 ~arm64"
@@ -57,8 +58,49 @@ DEPEND="
 
 SWARMUI_DIR="/opt/swarmui"
 
+# Replaces one exact piece of text in a file. Dies when it is not there,
+# except in the live ebuild, where upstream may have moved on: then the
+# install just keeps upstream's behaviour and says so.
+swarmui_replace() {
+	local file=$1 old=$2 new=$3 content
+	content=$(<"${file}") || die
+	if [[ ${content} != *"${old}"* ]]; then
+		[[ ${PV} == 9999 ]] || die "${file}: text to patch not found"
+		ewarn "${file}: upstream changed, skipping the packaged-install tweak there"
+		return 0
+	fi
+	printf '%s\n' "${content/"${old}"/"${new}"}" > "${file}" || die
+}
+
 src_prepare() {
 	default
+
+	# Commit and date to show in place of git, which a packaged install has
+	# not (written to package.env, passed on by swarmui-run).
+	if [[ ${PV} == 9999 ]]; then
+		SWARMUI_GIT_INFO=$(git log -1 --format='%h^%ci' 2>/dev/null)
+		[[ -n ${SWARMUI_GIT_INFO} ]] || SWARMUI_GIT_INFO="${EGIT_VERSION:0:8}^$(date '+%F %T %z')"
+	else
+		SWARMUI_GIT_INFO="${SWARMUI_COMMIT:0:8}^${SWARMUI_COMMIT_DATE}"
+	fi
+	SWARMUI_GIT_INFO+="^${CATEGORY}/${PF}"
+
+	# SwarmUI expects a git checkout. Without one it shows "Git failed to
+	# load" and reports every folder without .git (itself, the ComfyUI
+	# bridge) as having "unknown revisions" to update. With
+	# SWARMUI_PACKAGE_GIT_INFO set (swarmui-run does), it shows the
+	# packaged commit instead and treats such folders as up to date.
+	# Extensions installed from the UI are git clones and still get checked.
+	swarmui_replace src/Core/Program.cs \
+		'string showOutput = await Utilities.RunGitProcess("show --no-patch --format=%h^%ci^%s HEAD");' \
+		'string showOutput = Environment.GetEnvironmentVariable("SWARMUI_PACKAGE_GIT_INFO") is string pkgGit && pkgGit.Contains("^") ? pkgGit : await Utilities.RunGitProcess("show --no-patch --format=%h^%ci^%s HEAD");'
+	swarmui_replace src/WebAPI/AdminAPI.cs \
+		'        string fetchResult = await Utilities.RunGitProcess("fetch", folder);' \
+		'        if (Environment.GetEnvironmentVariable("SWARMUI_PACKAGE_GIT_INFO") is not null && !Directory.Exists(Path.Combine(folder, ".git")) && !File.Exists(Path.Combine(folder, ".git")))
+        {
+            return nullOnNone ? null : new JObject() { ["count"] = 0, ["preview"] = new JArray() };
+        }
+        string fetchResult = await Utilities.RunGitProcess("fetch", folder);'
 
 	# git metadata, CI, Windows and Colab bits. No .git on purpose: updates
 	# come from Portage, SwarmUI's own git-pull updater has nothing to pull.
@@ -109,6 +151,7 @@ src_install() {
 		SWARMUI_COMFY_BRIDGE="$(usex comfyui yes no)"
 		SWARMUI_COMFY_BACKEND="${backend}"
 		SWARMUI_COMFY_AMD_MAE="$(usex amd_mae yes no)"
+		SWARMUI_GIT_INFO="${SWARMUI_GIT_INFO}"
 	EOF
 	echo "${version}" > "${T}"/package-version || die
 

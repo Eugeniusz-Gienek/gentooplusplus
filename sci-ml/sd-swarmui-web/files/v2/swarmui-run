@@ -134,6 +134,12 @@ args+=( "$@" )
 # Default env configuration, SwarmUI's settings handler overrides it.
 export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Production}"
 
+# Packaged commit and date, shown instead of git info (no .git here). The
+# ebuild patches SwarmUI to use it; without it SwarmUI behaves as upstream.
+if sw_hasval "${SWARMUI_GIT_INFO-}"; then
+	export SWARMUI_PACKAGE_GIT_INFO="${SWARMUI_GIT_INFO}"
+fi
+
 # Exit code 42 is SwarmUI asking for a restart (after updates, settings
 # changes or extension installs). Restart here, rebuilding if it asked to.
 while true; do
