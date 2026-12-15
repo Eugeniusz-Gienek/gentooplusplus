@@ -58,6 +58,17 @@ DEPEND="
 
 SWARMUI_DIR="/opt/swarmui"
 
+# Checks that a file still has the text a tweak needs. Dies when it does
+# not, except in the live ebuild (warns, the tweak is skipped).
+swarmui_has() {
+	local file=$1 text=$2 content
+	content=$(<"${file}") || die
+	[[ ${content} == *"${text}"* ]] && return 0
+	[[ ${PV} == 9999 ]] || die "${file}: text to patch not found"
+	ewarn "${file}: upstream changed, skipping a packaged-install tweak there"
+	return 1
+}
+
 # Replaces one exact piece of text in a file. Dies when it is not there,
 # except in the live ebuild, where upstream may have moved on: then the
 # install just keeps upstream's behaviour and says so.
@@ -101,6 +112,79 @@ src_prepare() {
             return nullOnNone ? null : new JObject() { ["count"] = 0, ["preview"] = new JArray() };
         }
         string fetchResult = await Utilities.RunGitProcess("fetch", folder);'
+
+	# Same for the browser cache: pages load scripts with ?vary=<version>.<git
+	# commit>; without git that only changes with SwarmUI's own version, so
+	# after an upgrade browsers keep old scripts. Use the package version
+	# (it carries a hash of the sources) from SWARMUI_PACKAGE_VERSION.
+	swarmui_replace src/Utils/Utilities.cs \
+		'            VaryID += ".GIT-" + GitCommit;
+        }' \
+		'            VaryID += ".GIT-" + GitCommit;
+        }
+        else if (Environment.GetEnvironmentVariable("SWARMUI_PACKAGE_VERSION") is string pkgVersion && pkgVersion.Length > 0)
+        {
+            VaryID += ".PKG-" + pkgVersion;
+        }'
+
+	# A "Restart Server" button next to "Shutdown Server". Upstream can only
+	# restart through "Update and Restart" with "Force Restart", which also
+	# forces a full rebuild. This one only asks for a restart (exit code 42,
+	# which swarmui-run turns into a restart), under the "restart" permission
+	# (admins by default). All or nothing: three files have to fit together.
+	local api=src/WebAPI/AdminAPI.cs page=src/Pages/_Generate/ServerTab.cshtml js=src/wwwroot/js/genpage/server/servertab.js
+	if swarmui_has ${api} '        API.RegisterAPICall(ShutdownServer, true, Permissions.Shutdown);' \
+		&& swarmui_has ${api} '    [API.APIDescription("Marks the server as under control of a remote management' \
+		&& swarmui_has ${page} '<div class="server-manage-section" data-requiredpermission="shutdown">' \
+		&& swarmui_has ${js} 'let shutdownConfirmationText = translatable("Are you sure you want to shut SwarmUI down?");'; then
+		swarmui_replace ${api} \
+			'        API.RegisterAPICall(ShutdownServer, true, Permissions.Shutdown);' \
+			'        API.RegisterAPICall(ShutdownServer, true, Permissions.Shutdown);
+        API.RegisterAPICall(RestartServer, true, Permissions.Restart);'
+		swarmui_replace ${api} \
+			'    [API.APIDescription("Marks the server as under control of a remote management' \
+			'    [API.APIDescription("Restarts the server without updating or rebuilding anything. Returns success before the server goes down.", "\"success\": true")]
+    public static async Task<JObject> RestartServer(Session session)
+    {
+        Logs.Warning($"User {session.User.UserID} requested server restart.");
+        _ = Utilities.RunCheckedTask(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(0.5));
+            Program.RequestRestart();
+        });
+        return new JObject() { ["success"] = true };
+    }
+
+    [API.APIDescription("Marks the server as under control of a remote management'
+		swarmui_replace ${page} \
+			'<div class="server-manage-section" data-requiredpermission="shutdown">' \
+			'<div class="server-manage-section" data-requiredpermission="restart">
+                        <hr>
+                        <div class="server-manage-restart">
+                            <div class="server-status-section-title translate">Restart</div>
+                            <div class="card-text">
+                                <span class="translate">To restart the server without updating or rebuilding anything, click the button below.</span>
+                                <br><button class="basic-button translate" onclick="restart_server()">Restart Server</button>
+                                <span id="restart_notice_area"></span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="server-manage-section" data-requiredpermission="shutdown">'
+		swarmui_replace ${js} \
+			'let shutdownConfirmationText = translatable("Are you sure you want to shut SwarmUI down?");' \
+			'let restartOnlyConfirmationText = translatable("Are you sure you want to restart SwarmUI?");
+let restartingNoticeText = translatable("Restarting... please wait a moment, then refresh the page.");
+
+function restart_server() {
+    if (confirm(restartOnlyConfirmationText.get())) {
+        genericRequest("RestartServer", {}, data => {
+            getRequiredElementById("restart_notice_area").innerText = restartingNoticeText.get();
+        });
+    }
+}
+
+let shutdownConfirmationText = translatable("Are you sure you want to shut SwarmUI down?");'
+	fi
 
 	# git metadata, CI, Windows and Colab bits. No .git on purpose: updates
 	# come from Portage, SwarmUI's own git-pull updater has nothing to pull.
