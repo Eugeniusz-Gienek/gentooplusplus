@@ -110,4 +110,10 @@ sw_dotnet_env() {
 	export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 	export DOTNET_CLI_UI_LANGUAGE=en
 	export DOTNET_CLI_HOME="${SW_HOME}"
+	# No build servers that outlive the build: MSBuild worker nodes and the
+	# Roslyn compiler server would linger ~15 minutes, holding whatever file
+	# descriptors they inherited (that was the "already running" loop).
+	export MSBUILDDISABLENODEREUSE=1
+	export DOTNET_CLI_USE_MSBUILD_SERVER=0
+	export UseSharedCompilation=false
 }

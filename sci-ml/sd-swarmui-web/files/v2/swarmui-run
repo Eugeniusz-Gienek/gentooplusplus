@@ -59,7 +59,9 @@ do_build() {
 	fi
 	rm -rf src/bin/extensions
 	rm -f src/bin/must_rebuild
+	# 9>&-: the build must not inherit our lock (see sw_dotnet_env)
 	if dotnet build src/SwarmUI.csproj --configuration Release -o ./src/bin/live_release \
+		-nodeReuse:false -p:UseSharedCompilation=false 9>&- \
 		&& [[ -f src/bin/live_release/SwarmUI.dll ]]; then
 		sw_package_version >src/bin/last_build
 		sw_info "build done"
@@ -137,7 +139,9 @@ export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Production}"
 while true; do
 	needs_build && do_build
 	rc=0
-	./src/bin/live_release/SwarmUI "${args[@]}" || rc=$?
+	# The lock stays with this script only: SwarmUI and the ComfyUI it starts
+	# must not carry it around (9>&-).
+	./src/bin/live_release/SwarmUI "${args[@]}" 9>&- || rc=$?
 	[[ ${rc} -eq 42 ]] || exit "${rc}"
 	sw_info "SwarmUI asked for a restart"
 done

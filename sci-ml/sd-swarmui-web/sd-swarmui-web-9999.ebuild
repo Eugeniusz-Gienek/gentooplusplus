@@ -139,11 +139,21 @@ pkg_preinst() {
 	SWARMUI_WAS_ACTIVE=
 	SWARMUI_WAS_ENABLED=
 	if [[ -z ${ROOT} ]] && systemd_is_booted; then
-		systemctl -q is-active swarmui.service 2>/dev/null && SWARMUI_WAS_ACTIVE=1
-		systemctl -q is-enabled swarmui.service 2>/dev/null && SWARMUI_WAS_ENABLED=1
-		if [[ -n ${SWARMUI_WAS_ACTIVE} ]]; then
-			einfo "Stopping swarmui.service for the upgrade, will start it again afterwards."
-			systemctl stop swarmui.service
+		# A swarmui.service of the admin's own (e.g. in /etc/systemd/system)
+		# shadows ours: that one is none of our business.
+		local frag
+		frag=$(systemctl show --property=FragmentPath --value swarmui.service 2>/dev/null)
+		if [[ -n ${frag} && ${frag} != "$(systemd_get_systemunitdir)/swarmui.service" ]]; then
+			ewarn "swarmui.service is loaded from ${frag}, not from this package:"
+			ewarn "not stopping, enabling or starting it. The package's unit only takes"
+			ewarn "effect once that file is gone (systemctl daemon-reload)."
+		else
+			systemctl -q is-active swarmui.service 2>/dev/null && SWARMUI_WAS_ACTIVE=1
+			systemctl -q is-enabled swarmui.service 2>/dev/null && SWARMUI_WAS_ENABLED=1
+			if [[ -n ${SWARMUI_WAS_ACTIVE} ]]; then
+				einfo "Stopping swarmui.service for the upgrade, will start it again afterwards."
+				systemctl stop swarmui.service
+			fi
 		fi
 	fi
 	# the old layout has its runner in the install dir
@@ -215,7 +225,10 @@ pkg_prerm() {
 	# throw away the build or the backend (what every upgrade did before).
 	[[ -n ${REPLACED_BY_VERSION} ]] && return 0
 
-	if [[ -z ${ROOT} ]] && systemd_is_booted; then
+	local frag
+	[[ -z ${ROOT} ]] && systemd_is_booted \
+		&& frag=$(systemctl show --property=FragmentPath --value swarmui.service 2>/dev/null)
+	if [[ ${frag} == "$(systemd_get_systemunitdir)/swarmui.service" ]]; then
 		einfo "Stopping and disabling swarmui.service."
 		systemctl stop swarmui.service 2>/dev/null
 		systemctl disable swarmui.service 2>/dev/null
