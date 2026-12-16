@@ -91,7 +91,7 @@ class Helper:
             self.apply(name, allowed=(self.mode == "allow"), quiet=True)
 
     def apply(self, name, allowed, quiet=False):
-        if not NAME.match(name):
+        if not NAME.match(name) or name in (".", ".."):
             raise ValueError(f"invalid program name {name!r}")
         found = False
         for real in program_dirs():
@@ -103,10 +103,17 @@ class Helper:
             if self.mode == "allow":
                 mounted = os.path.lexists(dst)
                 if allowed and not mounted:
-                    open(dst, "w").close()
-                    mount(src, dst, None, MS_BIND)
+                    if os.path.islink(src):
+                        # Links stay links (see bind_prog in the launcher); a
+                        # target inside a program directory is allowed by
+                        # its own name.
+                        os.symlink(os.readlink(src), dst)
+                    else:
+                        open(dst, "w").close()
+                        mount(src, dst, None, MS_BIND)
                 elif not allowed and mounted:
-                    umount(dst)
+                    if not os.path.islink(dst):
+                        umount(dst)
                     os.unlink(dst)
             else:
                 blocked = os.path.ismount(dst)

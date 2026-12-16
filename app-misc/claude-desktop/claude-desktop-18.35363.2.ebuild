@@ -174,7 +174,13 @@ src_install() {
 	cp -a "usr/lib/${PN}" "${ED}/usr/lib/" || die
 
 	# SUID fallback sandbox for kernels without unprivileged user namespaces.
-	fperms 4711 "${CLAUDE_HOME}/chrome-sandbox"
+	# Not in hardened mode: bubblewrap sets no_new_privs, so the helper could
+	# never be used there, and the launcher needs user namespaces anyway.
+	if use hardened; then
+		fperms 0755 "${CLAUDE_HOME}/chrome-sandbox"
+	else
+		fperms 4711 "${CLAUDE_HOME}/chrome-sandbox"
+	fi
 
 	if use hardened; then
 		# The program file runs only inside the sandbox, where the launcher

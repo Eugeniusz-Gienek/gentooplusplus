@@ -53,8 +53,10 @@ imported=$(gpg --batch --with-colons --fingerprint | awk -F: '/^fpr/{print $10; 
 
 curl -fsSL -o "${work}/Release" "${REPO_URL}/dists/stable/Release"
 curl -fsSL -o "${work}/Release.gpg" "${REPO_URL}/dists/stable/Release.gpg"
-gpg --batch --status-fd 1 --verify "${work}/Release.gpg" "${work}/Release" 2>/dev/null \
-	| grep -q "^\[GNUPG:\] VALIDSIG ${KEY_FPR} " || die "Release signature is not valid"
+# Not through a pipe: with pipefail, grep -q ending at the first match can
+# make gpg fail on a closed pipe and reject a valid signature.
+sig_status=$(gpg --batch --status-fd 1 --verify "${work}/Release.gpg" "${work}/Release" 2>/dev/null) || true
+grep -q "^\[GNUPG:\] VALIDSIG ${KEY_FPR} " <<<"${sig_status}" || die "Release signature is not valid"
 
 curl -fsSL -o "${work}/Packages" "${REPO_URL}/dists/stable/main/binary-${ARCH}/Packages"
 want_idx=$(awk -v f="main/binary-${ARCH}/Packages" '

@@ -65,7 +65,7 @@ SANDBOX_INIT = "/usr/libexec/claude-desktop/sandbox-init"
 FOREVER = float("inf")
 HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
                       r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$")
-PROGRAM = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
+PROGRAM = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._+-]{1,64}$")
 
 log = logging.getLogger("claude-sandbox")
 
@@ -464,6 +464,11 @@ class JsonClient:
 PA_CHANNEL_COMMAND = 0xFFFFFFFF
 PA_CMD_ERROR, PA_CMD_CREATE_PLAYBACK_STREAM, PA_CMD_CREATE_RECORD_STREAM, PA_CMD_AUTH = 0, 3, 5, 8
 PA_ERR_ACCESS = 1
+# Shared-memory transport: flags in the packet descriptor and in the version
+# field of the AUTH command. Blocks would be attached by the sound server
+# outside the sandbox, by an ID the app chooses.
+PA_FLAG_SHM_MASK = 0xFF800000
+PA_VERSION_MASK = 0x0000FFFF
 # Commands that change the audio system or reveal other programs' streams.
 PA_BLOCKED = {
     15, 16, 17, 18, 19,          # sample cache: upload, play, remove
@@ -471,6 +476,8 @@ PA_BLOCKED = {
     29, 30, 31, 32, 33, 34,      # other programs' streams, samples
     36, 38, 39, 40,              # device volume and mute
     44, 45,                      # default sink and source
+    7,                           # ask the sound server to exit
+    37, 69, 98, 99,              # volume and mute of streams, by index: also other programs' streams
     48, 49, 50,                  # kill clients and streams
     51, 52, 53, 54, 55, 56,      # load and unload modules, autoload
     67, 68,                      # move streams between devices
@@ -549,6 +556,8 @@ class AudioConnection:
             length, channel = struct.unpack(">II", desc[:8])
             if length > 64 * 1024 * 1024:
                 raise ConnectionError("oversized packet")
+            if struct.unpack(">I", desc[16:20])[0] & PA_FLAG_SHM_MASK:
+                raise ConnectionError("shared memory packet")
             payload = recv_exact(self.client, length)
             if channel == PA_CHANNEL_COMMAND and len(payload) >= 10 and payload[0:1] == b"L" \
                     and payload[5:6] == b"L":
@@ -566,6 +575,11 @@ class AudioConnection:
                     self.recording = True
                     self.broker.core.audio_recording_changed()
                 if cmd == PA_CMD_AUTH:
+                    # No shared memory or memfd: the client configuration in
+                    # the sandbox asks for that, this enforces it.
+                    if len(payload) >= 15 and payload[10:11] == b"L":
+                        version = struct.unpack(">I", payload[11:15])[0] & PA_VERSION_MASK
+                        payload = payload[:11] + struct.pack(">I", version) + payload[15:]
                     # Credentials let the sound server accept us like any of
                     # your programs; the sandbox's own cookie is not used.
                     creds = struct.pack("iII", os.getpid(), os.getuid(), os.getgid())
@@ -952,6 +966,7 @@ class Core:
         self.programs_live = inst.get("PROGRAMS_LIVE") == "1"
         self.programs_list = [n for n in inst.get("PROGRAMS_LIST", "").split() if n]
         self.program_changes = {}
+        self.events = queue.Queue(maxsize=256)
         self.agent = None
         if inst.get("AGENT_SOCKET"):
             self.agent = JsonClient(inst["AGENT_SOCKET"], on_event=self._agent_event)
@@ -975,6 +990,7 @@ class Core:
         if self.audio:
             self.audio.start()
         if self.agent:
+            threading.Thread(target=self._events_loop, daemon=True).start()
             threading.Thread(target=lambda: self.agent.connect(wait=60), daemon=True).start()
 
     # ---------------------------------------------------------- status ---
@@ -1010,15 +1026,35 @@ class Core:
 
     # --------------------------------------------------------- network ---
     def _agent_event(self, msg):
-        if msg.get("event") != "blocked":
-            return
+        # Called on the thread that also reads the agent's replies: nothing
+        # slow here, or grants and revocations time out while the app keeps
+        # trying blocked addresses.
+        if msg.get("event") == "blocked":
+            try:
+                self.events.put_nowait(msg)
+            except queue.Full:
+                pass
+
+    def _events_loop(self):
+        while True:
+            try:
+                self._blocked(self.events.get())
+            except Exception as exc:
+                log.info("blocked attempt not shown: %s", exc)
+
+    def _blocked(self, msg):
         ip, port, proto = msg.get("ip"), msg.get("port"), msg.get("proto")
         name = reverse_name(ip)
         entry = {"time": time.time(), "ip": ip, "port": port, "proto": proto, "name": name}
         with self.lock:
             self.blocked.appendleft(entry)
             key = ("host", ip, port)
-            if self.denied_until.get(key, 0) > time.time() or key in self.pending_prompts:
+            for k in [k for k, t in self.denied_until.items() if t <= time.time()]:
+                del self.denied_until[k]
+            # At most three questions at a time; further attempts are listed
+            # under "Recently blocked" only.
+            asking = sum(1 for k in self.pending_prompts if k[0] == "host")
+            if key in self.denied_until or key in self.pending_prompts or asking >= 3:
                 self.ui.changed()
                 return
             self.pending_prompts[key] = True
@@ -1061,6 +1097,11 @@ class Core:
             r = self.agent.request({"op": "grant", "ip": ip, "port": port, "proto": proto,
                                     "timeout": timeout})
             if not r.get("ok"):
+                # The firewall may have accepted it although the reply was
+                # lost: take everything back, so that no permission exists
+                # that is not shown here.
+                for done in ips:
+                    self.agent.request({"op": "revoke", "ip": done, "port": port, "proto": proto}, timeout=2)
                 raise RuntimeError(f"grant failed: {r.get('error')}")
         label = f"{host}{':' + str(port) if port else ''}"
         if display_name and display_name != host:
@@ -1135,7 +1176,7 @@ class Core:
     def mic_allowed(self):
         return self.mic_until > time.time()
 
-    def mic_request(self, timeout=30):
+    def mic_request(self, timeout=60):
         """Called by the audio broker when the app opens a recording stream."""
         if self.mic_allowed():
             return True
@@ -1543,30 +1584,34 @@ def run_manager(args):
             target = entry["ip"] + (f":{entry['port']}" if entry.get("port") else "")
             name = f" ({entry['name']})" if entry.get("name") else ""
 
+            # The app can talk to the notification service too and may
+            # replace the text and the buttons of this notification. So no
+            # button here grants anything: "Review" opens the status window,
+            # which belongs to this manager, and access is allowed there.
             def answer(key):
-                if key == "default":
+                if key in ("default", "review"):
                     self.show_status()
-                self.core.answer_network(entry, "dismiss" if key in ("closed", "default") else key)
+                self.core.answer_network(entry, "deny" if key == "deny" else "dismiss")
             self.notifier.show(
                 "Claude wants to reach a local address",
-                f"{target}{name}\nThis address is on your local network or this computer.",
-                [("allow-1h", "Allow 1 hour"), ("allow-quit", "Until Claude quits"),
-                 ("allow-always", "Always"), ("deny", "Deny")], answer)
+                f"{target}{name}\nThis address is on your local network or this computer. "
+                "Review opens the sandbox window, where you can allow it.",
+                [("review", "Review..."), ("deny", "Deny")], answer)
 
         @pyqtSlot()
         def do_prompt_mic(self):
+            # As for network prompts: no button here turns the microphone on.
             def answer(key):
-                if key == "default":
+                if key in ("default", "review"):
                     # The request keeps waiting; the status window has buttons.
                     self.show_status()
-                    return
-                self.core.answer_mic("deny" if key == "closed" else key)
+                elif key in ("deny", "closed"):
+                    self.core.answer_mic("deny")
             self.notifier.show(
                 "Claude wants to use the microphone",
-                "Recording starts only if you allow it. You can turn it off any time "
-                "from the Claude sandbox icon.",
-                [("mic-15m", "Allow 15 minutes"), ("mic-1h", "Allow 1 hour"),
-                 ("mic-quit", "Until Claude quits"), ("deny", "Deny")], answer,
+                "Recording starts only if you allow it in the sandbox window (Review). "
+                "You can turn it off any time from the Claude sandbox icon.",
+                [("review", "Review..."), ("deny", "Deny")], answer,
                 "audio-input-microphone")
 
         # ------------------------------------------------------- tray ---

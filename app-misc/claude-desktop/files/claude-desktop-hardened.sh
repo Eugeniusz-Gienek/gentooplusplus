@@ -215,7 +215,7 @@ live=0
 
 tools=( bwrap xdg-dbus-proxy )
 [[ ${network} == internet || ${network} == lan ]] && tools+=( pasta )
-[[ ${network} == internet ]] && tools+=( nft )
+[[ ${network} == internet || ${network} == lan ]] && tools+=( nft )
 (( live )) && tools+=( unshare setpriv )
 for tool in "${tools[@]}"; do
 	command -v "${tool}" >/dev/null || die "'${tool}' is missing"
@@ -242,6 +242,8 @@ etc_dir="${rt}/etc.$$"
 # Mode 0700 is meant for the listed directories only; parents keep the umask.
 # shellcheck disable=SC2174
 mkdir -p -m 0700 "${rt}" "${rt}/tmp" "${STATE_DIR}" "${CLAUDE_HOME_DIR}"
+# Left behind by a launcher that was killed and had the same process ID.
+rm -rf -- "${inst}" "${etc_dir}"
 mkdir -m 0700 "${inst}" "${etc_dir}"
 home_real=$(realpath -- "${HOME}")
 conf_dir_real=$(realpath -m -- "$(dirname -- "${USER_CONF}")")
@@ -311,7 +313,35 @@ start_proxy() {
 
 portal_rules=( )
 for p in "${CLAUDE_PORTALS[@]}"; do
-	portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" )
+	case "${p}" in
+		# Links only. OpenFile and OpenDirectory take a file descriptor and
+		# would open what the app wrote with programs outside the sandbox.
+		OpenURI)
+			portal_rules+=(
+				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop"
+				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop"
+			) ;;
+		*) portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
+	esac
+done
+# Desktop services: one interface on one object each. A --talk rule would
+# open every object of the process that owns the name, which is the desktop
+# shell itself (plasmashell, kded6, ksmserver, PowerDevil or gnome-shell).
+desktop_rules=(
+	"--call=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications"
+	"--broadcast=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications"
+	"--call=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
+	"--call=org.kde.StatusNotifierWatcher=org.freedesktop.DBus.Properties.*@/StatusNotifierWatcher"
+	"--broadcast=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
+	"--call=com.canonical.AppMenu.Registrar=com.canonical.AppMenu.Registrar.*@/com/canonical/AppMenu/Registrar"
+)
+for path in /org/freedesktop/ScreenSaver /ScreenSaver; do
+	for method in Inhibit UnInhibit; do
+		desktop_rules+=( "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.${method}@${path}" )
+	done
+done
+for method in Inhibit UnInhibit HasInhibit; do
+	desktop_rules+=( "--call=org.freedesktop.PowerManagement=org.freedesktop.PowerManagement.Inhibit.${method}@/org/freedesktop/PowerManagement/Inhibit" )
 done
 session_sock="${rt}/bus.$$"
 # The keyring bridge: the app's own entries in your keyring, nothing else.
@@ -327,11 +357,7 @@ start_proxy "${session_bus}" "${session_sock}" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop" \
-	--talk=org.freedesktop.Notifications \
-	--talk=org.kde.StatusNotifierWatcher \
-	--talk=com.canonical.AppMenu.Registrar \
-	--talk=org.freedesktop.ScreenSaver \
-	--talk=org.freedesktop.PowerManagement \
+	"${desktop_rules[@]}" \
 	--own=org.kde.StatusNotifierItem-2-1 \
 	--own=org.kde.StatusNotifierItem-2-2 \
 	--own=org.kde.StatusNotifierItem-2-3 \
@@ -372,11 +398,18 @@ case "${network}" in
 		else
 			pasta_args+=( -t none )
 		fi
-		rules=-
+		# Every IPv4 address of this computer. pasta gives the sandbox the
+		# address of the default interface, which shadows that one address
+		# only; services listening on all interfaces stay reachable through
+		# the others (a VPN, container or bridge address) unless refused here.
+		mapfile -t host_addrs < <(awk '$1 == "|--" { a = $2 } $1 == "/32" && $2 == "host" && $3 == "LOCAL" { print a }' \
+			/proc/net/fib_trie 2>/dev/null | sort -u)
+		(( ${#host_addrs[@]} )) || die "cannot read this computer's addresses from /proc/net/fib_trie"
+		blocked=( "${host_addrs[@]}" )
 		if [[ ${network} == internet ]]; then
 			# Private, link-local, multicast and reserved ranges, plus every
 			# subnet this computer is directly connected to.
-			blocked=( 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
+			blocked+=( 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
 				172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15
 				224.0.0.0/4 240.0.0.0/4 )
 			while read -r iface dest gw _ _ _ _ mask _; do
@@ -386,52 +419,54 @@ case "${network}" in
 				while (( m )); do bits=$(( bits + (m & 1) )); m=$(( m >> 1 )); done
 				blocked+=( "$(( 16#${dest:6:2} )).$(( 16#${dest:4:2} )).$(( 16#${dest:2:2} )).$(( 16#${dest:0:2} ))/${bits}" )
 			done </proc/net/route
-			# Permanent exceptions: addresses, networks or names (resolved on
-			# this computer; a name gets one line in the sandbox's /etc/hosts).
-			allow_rules=( )
-			for entry in "${CLAUDE_LAN_ALLOW[@]}"; do
-				port=
-				if [[ ${entry} =~ ^(.+):([0-9]{1,5})$ ]]; then entry=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}; fi
-				addrs=( )
-				if [[ ${entry} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
-					addrs=( "${entry}" )
-				elif [[ ${entry} =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; then
-					mapfile -t addrs < <(getent ahostsv4 "${entry}" 2>/dev/null | awk '{print $1}' | sort -u)
-					(( ${#addrs[@]} )) || { msg "CLAUDE_LAN_ALLOW: cannot resolve '${entry}', skipped"; continue; }
-					for a in "${addrs[@]}"; do hosts_extra+=( "${a}"$'\t'"${entry}" ); done
-				else
-					die "invalid CLAUDE_LAN_ALLOW entry '${entry}' (use ADDRESS[/PREFIX][:PORT] or NAME[:PORT])"
-				fi
-				for a in "${addrs[@]}"; do
-					if [[ -n ${port} ]]; then
-						allow_rules+=( "ip daddr ${a} meta l4proto { tcp, udp } th dport ${port} accept" )
-					else
-						allow_rules+=( "ip daddr ${a} accept" )
-					fi
-				done
-			done
-			rules="${inst}/nft"
-			{
-				echo "table inet claude_sandbox {"
-				echo "  set grant_hosts { type ipv4_addr; flags timeout; }"
-				echo "  set grant_ports { type ipv4_addr . inet_proto . inet_service; flags timeout; }"
-				echo "  chain output {"
-				echo "    type filter hook output priority filter; policy accept;"
-				echo "    oif \"lo\" accept"
-				echo "    ip daddr ${DNS_FORWARD} meta l4proto { tcp, udp } th dport 53 accept"
-				printf '    %s\n' "${allow_rules[@]}"
-				echo "    ip daddr @grant_hosts accept"
-				echo "    ip daddr . meta l4proto . th dport @grant_ports accept"
-				# Only connection attempts are reported; ICMP (such as an error reply
-				# to a late DNS answer) is refused without a prompt.
-				echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } meta l4proto { tcp, udp } meta nftrace set 1"
-				echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } counter reject with icmpx type admin-prohibited"
-				echo "    meta nfproto ipv6 counter reject with icmpx type admin-prohibited"
-				echo "  }"
-				echo "}"
-			} >"${rules}"
-			(( manager )) && agent_sock="${inst}/agent.sock"
 		fi
+		# Permanent exceptions: addresses, networks or names (resolved on
+		# this computer; a name gets one line in the sandbox's /etc/hosts).
+		allow_rules=( )
+		for entry in "${CLAUDE_LAN_ALLOW[@]}"; do
+			port=
+			if [[ ${entry} =~ ^(.+):([0-9]{1,5})$ ]]; then entry=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}; fi
+			addrs=( )
+			if [[ ${entry} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
+				addrs=( "${entry}" )
+			elif [[ ${entry} =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; then
+				mapfile -t addrs < <(getent ahostsv4 "${entry}" 2>/dev/null | awk '{print $1}' | sort -u)
+				(( ${#addrs[@]} )) || { msg "CLAUDE_LAN_ALLOW: cannot resolve '${entry}', skipped"; continue; }
+				for a in "${addrs[@]}"; do hosts_extra+=( "${a}"$'\t'"${entry}" ); done
+			else
+				die "invalid CLAUDE_LAN_ALLOW entry '${entry}' (use ADDRESS[/PREFIX][:PORT] or NAME[:PORT])"
+			fi
+			for a in "${addrs[@]}"; do
+				if [[ -n ${port} ]]; then
+					allow_rules+=( "ip daddr ${a} meta l4proto { tcp, udp } th dport ${port} accept" )
+				else
+					allow_rules+=( "ip daddr ${a} accept" )
+				fi
+			done
+		done
+		# Live grants and prompts for blocked attempts belong to internet mode.
+		[[ ${network} == internet ]] && (( manager )) && agent_sock="${inst}/agent.sock"
+		rules="${inst}/nft"
+		{
+			echo "table inet claude_sandbox {"
+			echo "  set grant_hosts { type ipv4_addr; flags timeout; }"
+			echo "  set grant_ports { type ipv4_addr . inet_proto . inet_service; flags timeout; }"
+			echo "  chain output {"
+			echo "    type filter hook output priority filter; policy accept;"
+			echo "    oif \"lo\" accept"
+			echo "    ip daddr ${DNS_FORWARD} meta l4proto { tcp, udp } th dport 53 accept"
+			(( ${#allow_rules[@]} )) && printf '    %s\n' "${allow_rules[@]}"
+			echo "    ip daddr @grant_hosts accept"
+			echo "    ip daddr . meta l4proto . th dport @grant_ports accept"
+			# Only connection attempts are reported; ICMP (such as an error reply
+			# to a late DNS answer) is refused without a prompt.
+			[[ ${agent_sock} != - ]] \
+				&& echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } meta l4proto { tcp, udp } meta nftrace set 1"
+			echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } counter reject with icmpx type admin-prohibited"
+			echo "    meta nfproto ipv6 counter reject with icmpx type admin-prohibited"
+			echo "  }"
+			echo "}"
+		} >"${rules}"
 		# pasta starts the command as root of a new user and network namespace;
 		# netns-init loads the rules and starts the network agent there, and
 		# bubblewrap then drops back to you.
@@ -472,8 +507,30 @@ case "${CLAUDE_PROGRAMS}" in
 esac
 prog_re='^[][A-Za-z0-9._+-]{1,64}$'
 for n in "${prog_names[@]}"; do
-	[[ ${n} =~ ${prog_re} ]] || die "invalid program name '${n}'"
+	[[ ${n} =~ ${prog_re} && ${n} != . && ${n} != .. ]] || die "invalid program name '${n}'"
 done
+# Allows one program of a restricted directory. Symbolic links stay links:
+# bound as a file, a link would become a copy of its target at the wrong
+# place, and programs that find their files relative to their real location
+# (npm, npx, corepack) would not start. A target inside a program directory
+# is allowed with the link; any other target is visible through /usr.
+declare -A prog_done=( )
+bind_prog() {
+	local path="$1/$2" target dir depth=0
+	while [[ -L ${path} ]] && (( depth++ < 8 )); do
+		[[ -n ${prog_done[${path}]:-} ]] && return 0
+		prog_done[${path}]=1
+		target=$(readlink -- "${path}")
+		prog_args+=( --symlink "${target}" "${path}" )
+		[[ ${target} == /* ]] || target="${path%/*}/${target}"
+		dir=$(realpath -m -- "${target%/*}")
+		path="${dir}/${target##*/}"
+		[[ " ${prog_dirs[*]} " == *" ${dir} "* ]] || return 0
+	done
+	[[ -e ${path} && -z ${prog_done[${path}]:-} ]] || return 0
+	prog_done[${path}]=1
+	prog_args+=( --ro-bind "${path}" "${path}" )
+}
 prog_args=( )
 if (( live )); then
 	# EXPERIMENTAL: the program directories come from a staging mount that the
@@ -490,9 +547,11 @@ if (( live )); then
 elif [[ ${CLAUDE_PROGRAMS} == allow ]]; then
 	for d in "${prog_dirs[@]}"; do
 		prog_args+=( --tmpfs "${d}" )
-		for n in "${prog_names[@]}"; do
-			[[ -e ${d}/${n} ]] && prog_args+=( --ro-bind "${d}/${n}" "${d}/${n}" )
-		done
+	done
+	for d in "${prog_dirs[@]}"; do
+		for n in "${prog_names[@]}"; do bind_prog "${d}" "${n}"; done
+	done
+	for d in "${prog_dirs[@]}"; do
 		prog_args+=( --remount-ro "${d}" )
 	done
 elif [[ ${CLAUDE_PROGRAMS} == deny ]]; then
@@ -514,10 +573,10 @@ if (( manager )) && [[ -S ${pulse_real} ]] && { (( CLAUDE_SPEAKERS )) || [[ ${CL
 	audio_args=( --bind "${inst}/pulse" "${XDG_RUNTIME_DIR}/pulse" )
 	audio_etc=( --ro-bind "${etc_dir}/pulse-client.conf" /etc/pulse/client.conf )
 	audio_env=( --setenv PULSE_SERVER "unix:${XDG_RUNTIME_DIR}/pulse/native" )
-elif (( ! manager && ! handoff )) && [[ ${CLAUDE_MIC} == allow && -S ${pulse_real} ]]; then
-	# Without the manager there are no live grants: direct access if allowed.
-	audio_args=( --ro-bind "${pulse_real}" "${XDG_RUNTIME_DIR}/pulse/native" )
-	audio_env=( --setenv PULSE_SERVER "unix:${XDG_RUNTIME_DIR}/pulse/native" )
+elif (( ! manager && ! handoff )) && [[ -S ${pulse_real} ]] && { (( CLAUDE_SPEAKERS )) || [[ ${CLAUDE_MIC} != deny ]]; }; then
+	# The sound server's own socket is never passed in: any client of it can
+	# load sound server modules, which run outside the sandbox.
+	msg "no sandbox manager: sound and microphone are not available in this session"
 fi
 
 # ------------------------------------------------------------ /etc for the app ---
@@ -567,8 +626,16 @@ args+=( "${prog_args[@]}" "${etc_args[@]}" )
 for s in block bus class dev devices; do
 	[[ -d /sys/${s} ]] && args+=( --ro-bind "/sys/${s}" "/sys/${s}" )
 done
-[[ -d /sys/class/net ]] && args+=( --tmpfs /sys/class/net )
-[[ -d /sys/devices/virtual/net ]] && args+=( --tmpfs /sys/devices/virtual/net )
+# The class directories only hold links: the addresses of physical network,
+# wireless and Bluetooth devices are below their bus device.
+declare -A sys_hide=( [/sys/class/net]=1 [/sys/devices/virtual/net]=1 [/sys/class/ieee80211]=1 [/sys/class/bluetooth]=1 )
+for l in /sys/class/net/* /sys/class/ieee80211/* /sys/class/bluetooth/*; do
+	d=$(realpath -- "${l}" 2>/dev/null) || continue
+	[[ ${d} == /sys/devices/*/* ]] && sys_hide[${d%/*}]=1
+done
+for d in "${!sys_hide[@]}"; do
+	[[ -d ${d} ]] && args+=( --tmpfs "${d}" )
+done
 args+=(
 	--proc /proc
 	--dev /dev
@@ -670,8 +737,10 @@ if (( manager )); then
 	setsid claude-sandbox manager --instance "${inst}/instance.conf" </dev/null >/dev/null 2>&1 &
 	# The keyring bridge must be there before the app looks for a keyring.
 	if [[ ${CLAUDE_KEYRING} == own ]]; then
-		for _ in {1..50}; do [[ -e ${inst}/ready ]] && break; sleep 0.1; done
-		[[ -e ${inst}/ready ]] || msg "the sandbox manager did not start in time: no keyring this session"
+		for _ in {1..200}; do [[ -e ${inst}/ready ]] && break; sleep 0.1; done
+		# Starting without it would silently move the sign-in from your keyring
+		# to a file in Claude's home folder, and sign you out.
+		[[ -e ${inst}/ready ]] || die "the sandbox manager did not start within 20 seconds (journalctl -t claude-sandbox). Set CLAUDE_KEYRING=basic to start without a keyring."
 	fi
 elif (( first_start )); then
 	notify "Claude runs in hardened mode" \
@@ -692,8 +761,22 @@ else
 fi
 
 # Run in a subshell that closes the proxy pipes, so they stay out of the sandbox.
+app_log="${STATE_DIR}/app.log"
+if [[ ${CLAUDE_KEEP_TERMINAL:-0} != 1 ]] && { [[ -t 0 ]] || [[ -t 1 ]] || [[ -t 2 ]]; }; then
+	msg "messages of the app and the sandbox go to ${app_log} (CLAUDE_KEEP_TERMINAL=1 keeps them here)"
+fi
 (
 	for fd in "${SYNC_FDS[@]}"; do exec {fd}<&-; done
+	# Started from a terminal, the app would hold that terminal: it could read
+	# what you type there later (it is not stopped like a background job) and
+	# write control sequences to it. bubblewrap would also show it as
+	# /dev/console inside the sandbox.
+	if [[ ${CLAUDE_KEEP_TERMINAL:-0} != 1 ]]; then
+		{ [[ -t 1 ]] || [[ -t 2 ]]; } && (( ! handoff )) && : >"${app_log}"
+		[[ -t 0 ]] && exec </dev/null
+		[[ -t 1 ]] && exec >>"${app_log}"
+		[[ -t 2 ]] && exec 2>>"${app_log}"
+	fi
 	exec "${runner[@]}" "${args[@]}" "${env_args[@]}" "${CLAUDE_BWRAP_ARGS[@]}" \
 		-- "${LIBEXEC}/sandbox-init" -- "${APP_BIN}" "${app_args[@]}" "${app_cli[@]}"
 ) || exit $?

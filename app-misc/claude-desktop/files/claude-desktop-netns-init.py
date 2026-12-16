@@ -51,6 +51,7 @@ class Agent:
         self.clients = []
         self.lock = threading.Lock()
         self.recent = {}
+        self.window = []
         # Events from before the manager connected are kept and delivered
         # when it does.
         self.backlog = collections.deque(maxlen=20)
@@ -90,7 +91,18 @@ class Agent:
             now = time.monotonic()
             if now - self.recent.get(key, 0) < 15:
                 continue
+            # A scan of many addresses and ports must not grow this table
+            # without limit, nor flood the manager: at most 20 reports in
+            # 10 seconds; the attempts stay blocked either way.
+            if len(self.recent) > 4096:
+                self.recent = {k: t for k, t in self.recent.items() if now - t < 15}
+                if len(self.recent) > 4096:
+                    self.recent.clear()
             self.recent[key] = now
+            self.window = [t for t in self.window if now - t < 10]
+            if len(self.window) >= 20:
+                continue
+            self.window.append(now)
             self.broadcast({"event": "blocked", "ip": ip, "port": port, "proto": proto})
 
     @staticmethod
