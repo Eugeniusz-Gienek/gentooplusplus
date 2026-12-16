@@ -118,7 +118,21 @@ RDEPEND="
 		sys-apps/bubblewrap
 	)
 "
-BDEPEND="$(unpacker_src_uri_depends)"
+# The Wayland security context helper is built against libwayland-client from
+# the protocol description in wayland-protocols (1.32 or newer has it).
+DEPEND="
+	hardened? (
+		dev-libs/wayland
+		>=dev-libs/wayland-protocols-1.32
+	)
+"
+BDEPEND="
+	$(unpacker_src_uri_depends)
+	hardened? (
+		dev-util/wayland-scanner
+		virtual/pkgconfig
+	)
+"
 
 QA_PREBUILT="usr/lib/${PN}/*"
 
@@ -165,6 +179,19 @@ src_compile() {
 			echo "${cmd[@]}"
 			"${cmd[@]}" || die "building ${prog%%:*} failed"
 		done
+
+		# wayland-context: the sandbox's own Wayland socket (security context).
+		local pc xml
+		pc=$(tc-getPKG_CONFIG)
+		xml="$(${pc} --variable=pkgdatadir wayland-protocols)/staging/security-context/security-context-v1.xml"
+		[[ -f ${xml} ]] || die "security-context-v1.xml not found (wayland-protocols too old?)"
+		wayland-scanner client-header "${xml}" security-context-v1-client-protocol.h || die
+		wayland-scanner private-code "${xml}" security-context-v1-protocol.c || die
+		cmd=( "$(tc-getCC)" ${CPPFLAGS} ${CFLAGS} $(${pc} --cflags wayland-client) -I. ${LDFLAGS}
+			-o wayland-context "${FILESDIR}/${PN}-wayland-context.c" security-context-v1-protocol.c
+			$(${pc} --libs wayland-client) )
+		echo "${cmd[@]}"
+		"${cmd[@]}" || die "building wayland-context failed"
 	fi
 }
 
@@ -204,7 +231,7 @@ src_install() {
 		newbin "${FILESDIR}/${PN}-hardened.sh" "${PN}"
 		newbin "${FILESDIR}/${PN}-share.sh" "${PN}-share"
 		exeinto "/usr/libexec/${PN}"
-		doexe landlock-scope sandbox-init seccomp-filter
+		doexe landlock-scope sandbox-init seccomp-filter wayland-context
 		newexe "${FILESDIR}/${PN}-xdg-open.sh" xdg-open
 		# Sandbox manager (tray, prompts, command line), network agent and the
 		# helper for live program lists.

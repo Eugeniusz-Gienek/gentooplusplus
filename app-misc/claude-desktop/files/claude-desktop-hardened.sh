@@ -8,7 +8,9 @@
 #    resolv.conf and machine-id, no /opt, /var, /srv, /mnt, /media or /root
 #  - own network namespace through pasta: internet only; this computer's
 #    localhost services and the local network are blocked (nftables)
-#  - Wayland only: refuses to start in an X11 session, never gets the X11 socket
+#  - Wayland only: refuses to start in an X11 session, never gets the X11 socket;
+#    a Wayland socket of its own with a security context, so the compositor
+#    withholds screen capture, input injection and clipboard managers
 #  - session D-Bus only through xdg-dbus-proxy, limited to a short list of
 #    portals, notifications and the tray
 #  - own PID, IPC, UTS and user namespaces, cleared environment, no capabilities
@@ -121,6 +123,7 @@ CLAUDE_SYSTEM_BUS=0
 CLAUDE_SSH_AGENT=0
 CLAUDE_REQUIRE_LANDLOCK=0
 CLAUDE_SECCOMP=1
+CLAUDE_WAYLAND_CONTEXT=auto
 CLAUDE_NOTIFY_FIRST_START=1
 CLAUDE_PASS_ENV=( )
 CLAUDE_APP_ARGS=( )
@@ -365,6 +368,44 @@ start_proxy "${session_bus}" "${session_sock}" \
 	--own=org.kde.StatusNotifierItem-2-2 \
 	--own=org.kde.StatusNotifierItem-2-3 \
 	--own=org.kde.StatusNotifierItem-2-4
+
+# ------------------------------------------------------------------ Wayland ---
+# On the compositor's own socket every client is trusted: KWin and wlroots
+# compositors (sway and others) offer screen capture, input injection,
+# clipboard managers and window lists there. wayland-context asks the
+# compositor for a second socket whose clients it treats as sandboxed
+# (wp_security_context_v1), and the app gets that one. Like the D-Bus proxy,
+# the helper ends when this launcher ends.
+start_wayland_context() {
+	local fifo fd status=
+	[[ -x ${LIBEXEC}/wayland-context ]] || return 1
+	fifo="${rt}/sync.$$.${RANDOM}"
+	rm -f -- "${inst}/wayland" "${fifo}"
+	mkfifo -m 0600 "${fifo}"
+	"${LIBEXEC}/wayland-context" --fd=3 "${wl_sock}" "${inst}/wayland" com.anthropic.Claude "$$" 3>"${fifo}" &
+	exec {fd}<"${fifo}"
+	rm -f -- "${fifo}"
+	read -r -N 1 -t 10 -u "${fd}" status || status=
+	if [[ ${status} == y && -S ${inst}/wayland ]]; then
+		SYNC_FDS+=( "${fd}" )
+		return 0
+	fi
+	exec {fd}<&-
+	return 1
+}
+wl_app_sock=${wl_sock}
+case "${CLAUDE_WAYLAND_CONTEXT}" in
+	auto|require)
+		if start_wayland_context; then
+			wl_app_sock="${inst}/wayland"
+		elif [[ ${CLAUDE_WAYLAND_CONTEXT} == require ]]; then
+			die "this compositor offers no Wayland security context (CLAUDE_WAYLAND_CONTEXT=auto starts without it)"
+		else
+			msg "no Wayland security context: the compositor trusts the app like any other window (see Display in man claude-desktop)"
+		fi ;;
+	off) ;;
+	*) die "CLAUDE_WAYLAND_CONTEXT must be auto, require or off" ;;
+esac
 
 sys_args=( )
 if (( CLAUDE_SYSTEM_BUS )) && [[ -S /run/dbus/system_bus_socket ]]; then
@@ -659,7 +700,7 @@ args+=(
 	--dev /dev
 	--tmpfs /run
 	--perms 0700 --dir "${rundir}"
-	--ro-bind "${wl_sock}" "${rundir}/wayland-0"
+	--ro-bind "${wl_app_sock}" "${rundir}/wayland-0"
 	--ro-bind "${session_sock}" "${rundir}/bus"
 	"${audio_args[@]}"
 	--tmpfs /var
