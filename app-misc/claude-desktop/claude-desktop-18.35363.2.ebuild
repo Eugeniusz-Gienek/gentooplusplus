@@ -9,10 +9,23 @@
 # version number and regenerate the Manifest. scripts/claude-desktop-bump.sh
 # in this repository does both after checking the .deb against Anthropic's
 # signed apt index.
+#
+# USE=hardened replaces /usr/bin/claude-desktop with a bubblewrap launcher
+# (files/claude-desktop-hardened.sh): private home, workspace allowlist,
+# minimal /etc, own network namespace (pasta + nftables), Wayland only,
+# filtered D-Bus, Landlock IPC scoping, program profiles. The sandbox manager
+# (files/claude-sandbox.py, PyQt6 + jeepney) grants network, microphone and
+# program access while the app runs and bridges the app's own keyring
+# entries. The program file is renamed to claude-desktop.real and mounted at
+# its usual path only inside the sandbox; outside, that path leads to the
+# launcher. Documentation source: files/claude-desktop-hardened.md, rendered
+# by scripts/claude-desktop-docs.sh into claude-desktop.1 and hardened.html.
 
 EAPI=8
 
-inherit desktop linux-info pax-utils unpacker xdg
+PYTHON_COMPAT=( python3_{12..14} )
+
+inherit desktop linux-info pax-utils python-single-r1 readme.gentoo-r1 toolchain-funcs unpacker xdg
 
 DESCRIPTION="Official Claude desktop app for Linux (Chat, Cowork, Claude Code)"
 HOMEPAGE="https://claude.ai https://code.claude.com/docs/en/desktop-linux"
@@ -22,7 +35,8 @@ S="${WORKDIR}"
 LICENSE="all-rights-reserved"
 SLOT="0"
 KEYWORDS="-* ~amd64"
-IUSE="+appindicator +cowork gnome +keyring +sandbox"
+IUSE="+appindicator +cowork gnome hardened +keyring +sandbox"
+REQUIRED_USE="hardened? ( ${PYTHON_REQUIRED_USE} )"
 RESTRICT="bindist mirror splitdebug strip test"
 
 # Cowork runs its agent in a KVM microVM driven by cowork-linux-helper:
@@ -81,6 +95,18 @@ RDEPEND="
 		)
 	)
 	gnome? ( dev-libs/gjs )
+	hardened? (
+		dev-libs/wayland
+		net-firewall/nftables
+		net-misc/passt
+		sys-apps/bubblewrap
+		sys-apps/xdg-dbus-proxy
+		${PYTHON_DEPS}
+		$(python_gen_cond_dep '
+			dev-python/jeepney[${PYTHON_USEDEP}]
+			dev-python/pyqt6[dbus,gui,widgets,${PYTHON_USEDEP}]
+		')
+	)
 	keyring? (
 		|| (
 			gnome-base/gnome-keyring
@@ -96,14 +122,48 @@ BDEPEND="$(unpacker_src_uri_depends)"
 
 QA_PREBUILT="usr/lib/${PN}/*"
 
+# Short on purpose: the full description is man claude-desktop.
+DISABLE_AUTOFORMATTING=1
+DOC_CONTENTS="Claude Desktop runs in hardened mode (USE=hardened): a sandbox with a
+private home folder, only the workspace folders you choose, internet but no
+local network, a filtered desktop bus, and its own entries in your keyring.
+Wayland is required.
+
+While Claude runs, the shield icon in the system tray shows what it may
+access and lets you allow or withdraw local servers, the microphone and
+programs, open your configuration, and restart Claude.
+
+Your settings are in ~/.config/claude-desktop/hardened.conf; Open my
+configuration in the shield icon menu (or claude-sandbox config) lists all
+settings there with their defaults.
+
+Full description: man claude-desktop"
+
 CLAUDE_HOME="/usr/lib/${PN}"
 
 pkg_setup() {
 	# Soft checks only: USER_NS for the Chromium namespace sandbox (the SUID
-	# chrome-sandbox is the fallback), KVM + VHOST_VSOCK for the Cowork VM.
+	# chrome-sandbox is the fallback), KVM + VHOST_VSOCK for the Cowork VM;
+	# for the hardened launcher namespaces (bubblewrap), TUN (pasta),
+	# nftables (network rules) and Landlock (IPC scoping).
 	local CONFIG_CHECK="~USER_NS"
 	use cowork && CONFIG_CHECK+=" ~KVM ~VHOST_VSOCK"
+	use hardened && CONFIG_CHECK+=" ~PID_NS ~NET_NS ~UTS_NS ~IPC_NS ~TUN
+		~NF_TABLES ~NF_TABLES_INET ~NFT_REJECT ~NFT_REJECT_INET ~SECURITY_LANDLOCK"
 	linux-info_pkg_setup
+	use hardened && python-single-r1_pkg_setup
+}
+
+src_compile() {
+	if use hardened; then
+		local prog cmd
+		for prog in landlock-scope:landlock sandbox-init:init; do
+			cmd=( "$(tc-getCC)" ${CPPFLAGS} ${CFLAGS} ${LDFLAGS}
+				-o "${prog%%:*}" "${FILESDIR}/${PN}-${prog#*:}.c" )
+			echo "${cmd[@]}"
+			"${cmd[@]}" || die "building ${prog%%:*} failed"
+		done
+	fi
 }
 
 src_install() {
@@ -116,12 +176,51 @@ src_install() {
 	# SUID fallback sandbox for kernels without unprivileged user namespaces.
 	fperms 4711 "${CLAUDE_HOME}/chrome-sandbox"
 
-	# Allow V8's JIT under PaX/hardened kernels.
-	pax-mark m "${ED}${CLAUDE_HOME}/${PN}"
+	if use hardened; then
+		# The program file runs only inside the sandbox, where the launcher
+		# mounts it at its usual path. Outside, that path leads to the
+		# launcher, so start-at-login entries and other links the app wrote
+		# while it ran unconfined start it in the sandbox.
+		mv "${ED}${CLAUDE_HOME}/${PN}"{,.real} || die
+		exeinto "${CLAUDE_HOME}"
+		newexe "${FILESDIR}/${PN}-redirect.sh" "${PN}"
+		# Allow V8's JIT under PaX/hardened kernels.
+		pax-mark m "${ED}${CLAUDE_HOME}/${PN}.real"
+	else
+		pax-mark m "${ED}${CLAUDE_HOME}/${PN}"
+	fi
 
-	# Same launcher layout as the official .deb; the app picks Wayland or X11
-	# itself (pass --ozone-platform=x11 to force XWayland).
-	dosym -r "${CLAUDE_HOME}/${PN}" "/usr/bin/${PN}"
+	if use hardened; then
+		# Sandboxed launcher in place of the .deb's symlink; the desktop entry
+		# and claude:// links (Exec=claude-desktop %U) go through it.
+		newbin "${FILESDIR}/${PN}-hardened.sh" "${PN}"
+		newbin "${FILESDIR}/${PN}-share.sh" "${PN}-share"
+		exeinto "/usr/libexec/${PN}"
+		doexe landlock-scope sandbox-init
+		newexe "${FILESDIR}/${PN}-xdg-open.sh" xdg-open
+		# Sandbox manager (tray, prompts, command line), network agent and the
+		# helper for live program lists.
+		python_newscript "${FILESDIR}/claude-sandbox.py" claude-sandbox
+		python_scriptinto "/usr/libexec/${PN}"
+		python_newscript "${FILESDIR}/${PN}-netns-init.py" netns-init
+		python_newscript "${FILESDIR}/${PN}-mount-helper.py" mount-helper
+		python_scriptinto /usr/bin
+		insinto "/etc/${PN}"
+		doins "${FILESDIR}/hardened.conf"
+
+		# Documentation: man claude-desktop (also as claude-desktop-hardened(7)
+		# and claude-desktop-share(1)), the About page and a short README.gentoo.
+		doman "${FILESDIR}/${PN}.1"
+		newman - "${PN}-hardened.7" <<<".so man1/${PN}.1"
+		newman - "${PN}-share.1" <<<".so man1/${PN}.1"
+		insinto "/usr/share/${PN}"
+		doins "${FILESDIR}/hardened.html"
+		readme.gentoo_create_doc
+	else
+		# Same launcher layout as the official .deb; the app picks Wayland or
+		# X11 itself (pass --ozone-platform=x11 to force XWayland).
+		dosym -r "${CLAUDE_HOME}/${PN}" "/usr/bin/${PN}"
+	fi
 
 	# Terminal launcher, only in builds that ship it (mirrors the .deb postinst).
 	if [[ -x ${res}/bin/ccd ]]; then
@@ -130,6 +229,41 @@ src_install() {
 
 	# Desktop entry (StartupWMClass=com.anthropic.Claude), icons, docs.
 	domenu usr/share/applications/com.anthropic.Claude.desktop
+	if use hardened; then
+		# More items in the icon's menu (right-click in the launcher or task
+		# manager). Unconfined, the app adds the Claude Code items to a copy of
+		# this entry in your home; in the sandbox it cannot, so they are added
+		# here, then the About page, the sandbox status window and a start
+		# with local network access.
+		local desktop="${ED}/usr/share/applications/com.anthropic.Claude.desktop"
+		grep -q '^Actions=' "${desktop}" || die "desktop entry has no Actions key"
+		local action id name url
+		for action in \
+			'ContinueLast|Continue Last Claude Code Session|claude://code/continue?session=last&source=desktop_action' \
+			'NeedsInput|Sessions Waiting for You|claude://code/needs-input?source=desktop_action'
+		do
+			IFS='|' read -r id name url <<<"${action}"
+			grep -q "^\[Desktop Action ${id}\]" "${desktop}" && continue
+			sed -i "/^Actions=/s/\$/${id};/" "${desktop}" || die
+			printf '\n[Desktop Action %s]\nName=%s\nExec=%s "%s"\n' \
+				"${id}" "${name}" "${PN}" "${url}" >>"${desktop}" || die
+		done
+		sed -i '/^Actions=/s/$/AboutHardened;SandboxStatus;LocalNetwork;/' "${desktop}" || die
+		cat >>"${desktop}" <<-EOF || die
+
+			[Desktop Action AboutHardened]
+			Name=About hardened mode
+			Exec=${PN} --about-hardened
+
+			[Desktop Action SandboxStatus]
+			Name=Sandbox permissions
+			Exec=claude-sandbox show
+
+			[Desktop Action LocalNetwork]
+			Name=Start with local network access
+			Exec=${PN} --network=lan
+		EOF
+	fi
 	insinto /usr/share/icons
 	doins -r usr/share/icons/hicolor
 	doicon "usr/share/pixmaps/${PN}.png"
@@ -161,6 +295,13 @@ src_install() {
 pkg_postinst() {
 	xdg_pkg_postinst
 
+	if use hardened; then
+		# Printed on every install, not only the first one.
+		local FORCE_PRINT_ELOG=1
+		readme.gentoo_print_elog
+		elog
+	fi
+
 	if use cowork; then
 		elog "Cowork runs its agent inside a KVM microVM. It needs:"
 		elog "  - hardware virtualization enabled in the firmware (BIOS/UEFI)"
@@ -170,12 +311,19 @@ pkg_postinst() {
 		elog "    /usr/lib/modules-load.d/${PN}.conf, or now with: modprobe vhost_vsock"
 		elog
 	fi
-	elog "Wayland is used automatically when available. If you see rendering or"
-	elog "focus issues, start it with: claude-desktop --ozone-platform=x11"
-	elog "Quick Entry on native Wayland needs your desktop's GlobalShortcuts portal."
-	elog
-	elog "Sign-in is stored in the Secret Service keyring (GNOME Keyring or"
-	elog "KWallet). Keep one unlocked keyring, or you will sign in on every launch."
+	if ! use hardened; then
+		elog "Wayland is used automatically when available. If you see rendering or"
+		elog "focus issues, start it with: claude-desktop --ozone-platform=x11"
+		elog "Quick Entry on native Wayland needs your desktop's GlobalShortcuts portal."
+		elog
+		elog "Sign-in is stored in the Secret Service keyring (GNOME Keyring or"
+		elog "KDE Wallet). Keep one unlocked keyring, or you will sign in on every launch."
+		elog
+		elog "USE=hardened runs the app in a sandbox that only sees chosen folders"
+		elog "and the internet (requires a Wayland session); see"
+		elog "https://github.com/Eugeniusz-Gienek/gentooplusplus/blob/main/app-misc/claude-desktop/files/claude-desktop-hardened.md"
+		elog
+	fi
 	elog "Sign in with a claude.ai subscription or your organization's SSO."
 	elog
 	elog "The app does not update itself on Linux; new releases arrive through"

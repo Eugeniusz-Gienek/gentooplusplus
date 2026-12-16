@@ -21,6 +21,18 @@
 			symlinks it probes, and load vhost_vsock at boot</flag>
 		<flag name="gnome">Install the GNOME Shell search provider (needs
 			<pkg>dev-libs/gjs</pkg>)</flag>
+		<flag name="hardened">Start the app in a bubblewrap sandbox: private home
+			directory, access only to configured workspace folders, minimal /etc,
+			own network namespace via <pkg>net-misc/passt</pkg> with
+			<pkg>net-firewall/nftables</pkg> rules (internet only; localhost and local
+			network blocked unless allowed), Wayland only (refuses X11 sessions),
+			session D-Bus filtered by <pkg>sys-apps/xdg-dbus-proxy</pkg>, Landlock IPC
+			scoping on Linux 6.12+, optional program profiles. Includes the sandbox
+			manager (tray icon via <pkg>dev-python/pyqt6</pkg>) that asks before Claude
+			reaches a local address or the microphone, grants or withdraws access while
+			the app runs, restarts the app and bridges the app's own entries into the
+			desktop keyring (Secret Service via <pkg>dev-python/jeepney</pkg>) without
+			exposing other secrets. Documented in man claude-desktop</flag>
 		<flag name="keyring">Pull in a Secret Service keyring
 			(<pkg>gnome-base/gnome-keyring</pkg> or <pkg>kde-frameworks/kwallet</pkg>)
 			so the sign-in is remembered between launches</flag>

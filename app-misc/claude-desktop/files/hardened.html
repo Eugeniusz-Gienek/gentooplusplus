@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Claude Desktop - hardened mode</title>
+  <style>
+    html {
+      color: #1a1a1a;
+      background-color: #fdfdfd;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 36em;
+      padding-left: 50px;
+      padding-right: 50px;
+      padding-top: 50px;
+      padding-bottom: 50px;
+      hyphens: auto;
+      overflow-wrap: break-word;
+      text-rendering: optimizeLegibility;
+      font-kerning: normal;
+    }
+    @media (max-width: 600px) {
+      body {
+        font-size: 0.9em;
+        padding: 12px;
+      }
+      h1 {
+        font-size: 1.8em;
+      }
+    }
+    @media print {
+      html {
+        background-color: white;
+      }
+      body {
+        background-color: transparent;
+        color: black;
+        font-size: 12pt;
+      }
+      p, h2, h3 {
+        orphans: 3;
+        widows: 3;
+      }
+      h2, h3, h4 {
+        page-break-after: avoid;
+      }
+    }
+    p {
+      margin: 1em 0;
+    }
+    a {
+      color: #1a1a1a;
+    }
+    a:visited {
+      color: #1a1a1a;
+    }
+    img {
+      max-width: 100%;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      margin-top: 1.4em;
+    }
+    h5, h6 {
+      font-size: 1em;
+      font-style: italic;
+    }
+    h6 {
+      font-weight: normal;
+    }
+    ol, ul {
+      padding-left: 1.7em;
+      margin-top: 1em;
+    }
+    li > ol, li > ul {
+      margin-top: 0;
+    }
+    blockquote {
+      margin: 1em 0 1em 1.7em;
+      padding-left: 1em;
+      border-left: 2px solid #e6e6e6;
+      color: #606060;
+    }
+    code {
+      font-family: Menlo, Monaco, Consolas, 'Lucida Console', monospace;
+      font-size: 85%;
+      margin: 0;
+      hyphens: manual;
+    }
+    pre {
+      margin: 1em 0;
+      overflow: auto;
+    }
+    pre code {
+      padding: 0;
+      overflow: visible;
+      overflow-wrap: normal;
+    }
+    .sourceCode {
+     background-color: transparent;
+     overflow: visible;
+    }
+    hr {
+      background-color: #1a1a1a;
+      border: none;
+      height: 1px;
+      margin: 1em 0;
+    }
+    table {
+      margin: 1em 0;
+      border-collapse: collapse;
+      width: 100%;
+      overflow-x: auto;
+      display: block;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    table caption {
+      margin-bottom: 0.75em;
+    }
+    tbody {
+      margin-top: 0.5em;
+      border-top: 1px solid #1a1a1a;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    th {
+      border-top: 1px solid #1a1a1a;
+      padding: 0.25em 0.5em 0.25em 0.5em;
+    }
+    td {
+      padding: 0.125em 0.5em 0.25em 0.5em;
+    }
+    header {
+      margin-bottom: 4em;
+      text-align: center;
+    }
+    #TOC li {
+      list-style: none;
+    }
+    #TOC ul {
+      padding-left: 1.3em;
+    }
+    #TOC > ul {
+      padding-left: 0;
+    }
+    #TOC a:not(:hover) {
+      text-decoration: none;
+    }
+    code{white-space: pre-wrap;}
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: min(4vw, 1.5em);}
+    div.column{flex: auto; overflow-x: auto;}
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+  <style>
+  :root { color-scheme: light dark; --fg: #1f1f1f; --bg: #fbfaf7; --muted: #5f5f5f;
+    --rule: #ddd8cf; --accent: #b4552d; --code: #f0ede6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e8e6e1; --bg: #1c1b19; --muted: #a8a49c; --rule: #3a3833;
+      --accent: #e08a62; --code: #2a2926; } }
+  html { background: var(--bg); color: var(--fg); }
+  body { font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    max-width: 50rem; margin: 2.5rem auto; padding: 0 1.25rem; }
+  h1.title { font-size: 2rem; margin-bottom: 0.25rem; }
+  header p.subtitle { color: var(--muted); margin-top: 0; }
+  h1 { font-size: 1.35rem; margin-top: 2.5rem; padding-bottom: 0.3rem;
+    border-bottom: 1px solid var(--rule); }
+  a { color: var(--accent); }
+  nav#TOC { border: 1px solid var(--rule); border-radius: 8px; padding: 0.75rem 1.25rem;
+    margin: 1.5rem 0 2rem; }
+  nav#TOC ul { columns: 2; margin: 0; padding-left: 1.1rem; }
+  dt { font-weight: 600; margin-top: 0.9rem; }
+  dd { margin-left: 1.5rem; }
+  code, pre { font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: 0.92em;
+    background: var(--code); border-radius: 4px; }
+  code { padding: 0.05rem 0.3rem; }
+  pre { padding: 0.75rem 1rem; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.93rem; margin: 1rem 0; }
+  th, td { border: 1px solid var(--rule); padding: 0.4rem 0.6rem; text-align: left;
+    vertical-align: top; }
+  th { background: var(--code); }
+  </style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Claude Desktop - hardened mode</h1>
+<p class="subtitle">How the app is confined on this computer
+(app-misc/claude-desktop, USE=hardened)</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#name" id="toc-name">Name</a></li>
+<li><a href="#synopsis" id="toc-synopsis">Synopsis</a></li>
+<li><a href="#description" id="toc-description">Description</a></li>
+<li><a href="#why-hardened-mode-exists"
+id="toc-why-hardened-mode-exists">Why hardened mode exists</a></li>
+<li><a href="#what-the-app-can-see" id="toc-what-the-app-can-see">What
+the app can see</a></li>
+<li><a href="#network" id="toc-network">Network</a></li>
+<li><a href="#live-permissions-the-sandbox-manager"
+id="toc-live-permissions-the-sandbox-manager">Live permissions: the
+sandbox manager</a></li>
+<li><a href="#restarting-claude" id="toc-restarting-claude">Restarting
+Claude</a></li>
+<li><a href="#keyring" id="toc-keyring">Keyring</a></li>
+<li><a href="#start-at-login-and-desktop-entries"
+id="toc-start-at-login-and-desktop-entries">Start at login and desktop
+entries</a></li>
+<li><a href="#programs" id="toc-programs">Programs</a></li>
+<li><a href="#display-wayland-is-required"
+id="toc-display-wayland-is-required">Display: Wayland is
+required</a></li>
+<li><a href="#d-bus-keyring-and-portals"
+id="toc-d-bus-keyring-and-portals">D-Bus, keyring and portals</a></li>
+<li><a href="#devices-and-optional-access"
+id="toc-devices-and-optional-access">Devices and optional
+access</a></li>
+<li><a href="#configuration"
+id="toc-configuration">Configuration</a></li>
+<li><a href="#sharing-single-files"
+id="toc-sharing-single-files">Sharing single files</a></li>
+<li><a href="#options" id="toc-options">Options</a></li>
+<li><a href="#the-claude-sandbox-command"
+id="toc-the-claude-sandbox-command">The claude-sandbox command</a></li>
+<li><a href="#known-limitations" id="toc-known-limitations">Known
+limitations</a></li>
+<li><a href="#recommended-additional-measures"
+id="toc-recommended-additional-measures">Recommended additional
+measures</a></li>
+<li><a href="#troubleshooting"
+id="toc-troubleshooting">Troubleshooting</a></li>
+<li><a href="#files" id="toc-files">Files</a></li>
+<li><a href="#kernel-requirements" id="toc-kernel-requirements">Kernel
+requirements</a></li>
+<li><a href="#see-also" id="toc-see-also">See also</a></li>
+</ul>
+</nav>
+<h1 id="name">Name</h1>
+<p>claude-desktop - start Claude Desktop in a hardened sandbox
+(USE=hardened)</p>
+<h1 id="synopsis">Synopsis</h1>
+<p><strong>claude-desktop</strong>
+[<strong>--network</strong>=<em>MODE</em>] [<em>APP-OPTIONS</em>]
+[<em>URL</em>]</p>
+<p><strong>claude-desktop --about-hardened</strong></p>
+<p><strong>claude-desktop-share</strong>
+<em>FILE</em>|<em>FOLDER</em>…</p>
+<p><strong>claude-sandbox</strong>
+<strong>status</strong>|<strong>show</strong>|<strong>allow</strong>|<strong>revoke</strong>|<strong>programs</strong>|<strong>restart</strong>|<strong>config</strong>|<strong>about</strong>
+…</p>
+<h1 id="description">Description</h1>
+<p><strong>claude-desktop</strong> starts the official Claude Desktop
+app for Linux inside a sandbox built from bubblewrap, pasta, nftables,
+xdg-dbus-proxy and Landlock. The app itself is installed unmodified from
+Anthropic’s signed package; the sandbox is built around it each time it
+starts.</p>
+<p>Inside the sandbox the app sees a private home directory, the
+workspace folders you choose, a read-only minimal view of the system and
+the internet. It does not see the rest of your home directory, your
+keys, other programs, this computer’s local services, your local network
+or the other secrets in your keyring, unless you allow them.</p>
+<p>While the app runs, the sandbox manager shows a shield icon in the
+system tray. It asks you with a desktop notification when Claude tries
+to reach a local address or use the microphone, and lets you grant and
+withdraw access at any time without restarting the app.</p>
+<p>This page describes what the sandbox does, why, how to configure it
+and what it does not cover. The same text is available as a web page
+with <strong>claude-desktop --about-hardened</strong>, from the shield
+icon (<strong>About hardened mode</strong>), or from the Claude icon:
+right-click it and choose <strong>About hardened mode</strong>.</p>
+<h1 id="why-hardened-mode-exists">Why hardened mode exists</h1>
+<p>The interface of Claude Desktop is not part of the installed package:
+it is loaded from claude.ai every time the app runs. That interface
+controls the app’s local features, such as Cowork, Claude Code and
+access to folders and files, through about 28 programming interfaces
+that the app provides to it.</p>
+<p>Verifying Anthropic’s signature, which this overlay does for every
+update, confirms that the installed program is genuine. It cannot
+confirm what the remotely loaded interface asks that program to do. If
+the servers that deliver the interface, or an account with access to
+them, were ever compromised or used in a way you did not agree to, an
+unconfined app would act with all the rights of your user: every file,
+every key, every service and every device your user can reach.</p>
+<p>Hardened mode moves the decision about what the app may reach out of
+the app and into your operating system. The limits apply whoever
+controls the other end, and the app cannot lift them.</p>
+<p>The app’s executable checks the integrity of its own code archive and
+refuses to run modified code. For that reason the sandbox does not
+change the app; it only limits what the app can reach.</p>
+<h1 id="what-the-app-can-see">What the app can see</h1>
+<dl>
+<dt><strong>Private home directory</strong></dt>
+<dd>
+<em>~/.local/share/claude-desktop-hardened/home</em> is mounted as the
+app’s home directory. Sign-in, settings, MCP servers
+(<em>.config/Claude/claude_desktop_config.json</em>), Claude Code and
+Cowork data are stored there. Data of an earlier, unconfined
+installation in <em>~/.config/Claude</em> is not used, so you sign in
+once more. The app’s storage folder for artifacts and scheduled tasks
+(Settings, Desktop app, default <em>~/Claude</em>) is inside this home
+too, at <em>~/.local/share/claude-desktop-hardened/home/Claude</em>; to
+keep it in your real <em>~/Claude</em>, add “${HOME}/Claude” to
+<strong>CLAUDE_WORKSPACES</strong>. Links to local folders in the app do
+not open your file manager; use <strong>Open Claude’s home
+folder</strong> in the shield icon menu.
+</dd>
+<dt><strong>Workspace folders</strong></dt>
+<dd>
+The folders listed in <strong>CLAUDE_WORKSPACES</strong> appear at their
+real paths, writable or read-only. Default: <em>~/ClaudeWorkspace</em>,
+created on first start. Your whole home directory, a folder that
+contains the launcher configuration or state, and the sandbox home
+itself are refused as workspaces.
+</dd>
+<dt><strong>/usr, read-only</strong></dt>
+<dd>
+The app, its libraries and the tools Claude Code runs live in
+<em>/usr</em>. Its content is installed by Portage and is the same as on
+every system with the same packages. <em>/usr/local</em> and
+<em>/usr/src</em> are hidden (<strong>CLAUDE_HIDE_PATHS</strong>).
+</dd>
+<dt><strong>/etc, allowlist only</strong></dt>
+<dd>
+Only what programs need to run is visible: the dynamic linker cache,
+fonts, CA certificates, time zone, GTK and XDG defaults, graphics driver
+settings and a few similar files (<strong>CLAUDE_ETC_ALLOW</strong>).
+<em>passwd</em>, <em>group</em>, <em>hosts</em>, <em>hostname</em> and
+<em>resolv.conf</em> are generated for each start and contain only your
+own user and the sandbox’s own network settings. Configuration in
+<em>/etc</em> such as Portage, network, VPN, mount and service settings
+is not visible.
+</dd>
+<dt><strong>Machine identity</strong></dt>
+<dd>
+The host name inside the sandbox is <em>claude-sandbox-</em> plus six
+random characters, chosen once per user and computer and kept with the
+launcher state. Your computers appear under different names in your
+Claude account, and their real names are not sent.
+<strong>CLAUDE_HOSTNAME</strong> sets another name;
+<strong>CLAUDE_HOSTNAME=“$(uname -n)”</strong> uses this computer’s real
+name. The app gets a machine ID of its own, stored outside the sandbox,
+so it cannot be matched with other programs on this computer.
+</dd>
+<dt><strong>Not visible at all</strong></dt>
+<dd>
+The rest of your home directory (including SSH and GPG keys, browser
+profiles, mail and other projects), other users’ files, <em>/opt</em>,
+<em>/var</em> (apart from the font cache), <em>/srv</em>, <em>/mnt</em>,
+<em>/media</em>, <em>/root</em> and <em>/run</em>.
+</dd>
+<dt><strong>/proc and /sys</strong></dt>
+<dd>
+The app has its own process list and cannot see or signal your other
+programs. From <em>/sys</em> it sees the device information graphics
+drivers need; network devices are hidden.
+</dd>
+</dl>
+<h1 id="network">Network</h1>
+<p>By default the app has its own network namespace, provided by pasta,
+with IPv4 internet access only.</p>
+<dl>
+<dt><strong>internet</strong> (default)</dt>
+<dd>
+Connections to the internet work. Blocked: this computer’s localhost
+services, private address ranges (10.0.0.0/8, 172.16.0.0/12,
+192.168.0.0/16, 100.64.0.0/10), link-local, multicast and reserved
+ranges, and every subnet this computer is directly connected to. Name
+resolution goes to 169.254.1.53 inside the sandbox; pasta forwards these
+queries to the first name server of this computer.
+</dd>
+<dt><strong>lan</strong></dt>
+<dd>
+As <strong>internet</strong>, but the local network is reachable. This
+computer’s localhost services stay blocked.
+</dd>
+<dt><strong>host</strong></dt>
+<dd>
+No network isolation: the app shares this computer’s network, including
+localhost services. Use only when needed.
+</dd>
+<dt><strong>none</strong></dt>
+<dd>
+No network at all, only the sandbox’s own loopback interface. The app
+cannot reach Anthropic in this mode.
+</dd>
+</dl>
+<p>The default mode is set with <strong>CLAUDE_NETWORK</strong>. To
+allow the local network for one session, quit Claude and start it with
+<strong>claude-desktop --network=lan</strong>, or right-click the Claude
+icon and choose <strong>Start with local network access</strong>. The
+mode is fixed when the app starts; a second start only passes its
+arguments, such as a claude:// link, to the running app.</p>
+<p>Single devices or services on the local network can be allowed while
+the app runs, see the next section, or permanently with
+<strong>CLAUDE_LAN_ALLOW</strong>, for example a corporate proxy or a
+printer. Entries are addresses, networks or host names, each with an
+optional port. Names are resolved on this computer when Claude starts;
+the sandbox gets one line for each name in its own <em>/etc/hosts</em>,
+never your real one. Development servers started by Claude Code inside
+the sandbox can be opened from this computer with
+<strong>CLAUDE_FORWARD_PORTS</strong>; they are forwarded to 127.0.0.1
+only.</p>
+<p>The firewall rules are loaded before the app starts, in a network
+namespace the app has no rights over, so the app cannot change them. If
+the rules cannot be loaded, the app does not start.</p>
+<h1 id="live-permissions-the-sandbox-manager">Live permissions: the
+sandbox manager</h1>
+<p>The sandbox manager (<strong>claude-sandbox</strong>) starts with the
+app, runs outside the sandbox and ends with the app. It changes the
+sandbox’s permissions while Claude runs; nothing needs a restart.</p>
+<dl>
+<dt><strong>Tray icon</strong></dt>
+<dd>
+A shield in the system tray: green with the defaults, yellow while
+something extra is allowed. Its menu shows the network mode, active
+grants with the time left (each can be revoked), recently blocked
+attempts, microphone controls and the program mode, followed by
+<strong>Open Claude’s home folder</strong>, <strong>Open my
+configuration</strong>, <strong>About hardened mode</strong> and
+<strong>Restart Claude</strong>. The last line of the menu names the
+icon: Claude Desktop sandbox manager. A left click opens the status
+window.
+</dd>
+<dt><strong>Status window</strong></dt>
+<dd>
+Everything Claude may access now, including which keyring it uses,
+active permissions with <strong>Revoke</strong> buttons, the microphone
+buttons, recently blocked attempts (double-click to allow one for an
+hour), <strong>Allow a local server…</strong> and <strong>Restart
+Claude</strong>. Also opened with <strong>claude-sandbox show</strong>,
+or from the Claude icon’s right-click menu (<strong>Sandbox
+permissions</strong>).
+</dd>
+<dt><strong>Network prompts</strong></dt>
+<dd>
+When Claude tries to reach a blocked local address, a notification names
+the address, port and, when known, its host name, with the buttons
+<strong>Allow 1 hour</strong>, <strong>Until Claude quits</strong>,
+<strong>Always</strong> and <strong>Deny</strong>. A grant covers that
+address and port only. After <strong>Deny</strong> the same address does
+not ask again for five minutes; an unanswered notification counts as no
+for one minute.
+</dd>
+<dt><strong>Allow a local server</strong></dt>
+<dd>
+From the tray menu, the status window or <strong>claude-sandbox allow
+host</strong>: an address, a network address with port, or a host name.
+A name is resolved on this computer, so names from your own
+<em>/etc/hosts</em> work without that file becoming visible; the sandbox
+gets one line for this name only, removed again when the grant ends.
+Durations: 15 minutes, 1 hour, 8 hours, until Claude quits, or always.
+</dd>
+<dt><strong>Microphone</strong></dt>
+<dd>
+The app reaches your sound server only through the manager’s audio
+broker. Playback works (<strong>CLAUDE_SPEAKERS</strong>). When the app
+starts recording, a notification asks: <strong>Allow 15
+minutes</strong>, <strong>Allow 1 hour</strong>, <strong>Until Claude
+quits</strong> or <strong>Deny</strong>. Revoking, from the tray, the
+status window or <strong>claude-sandbox revoke mic</strong>, or the end
+of the grant stops running recordings at once. The broker also refuses
+commands that would load sound server modules, change devices, move or
+stop other programs’ streams, or list other programs’ streams and
+clients.
+</dd>
+<dt><strong>Always</strong></dt>
+<dd>
+An <strong>Always</strong> decision is written to
+<em>~/.config/claude-desktop/hardened.conf</em> (for example
+<strong>CLAUDE_LAN_ALLOW+=( “nas.lan:8080” )</strong>), where you can
+see and remove it.
+</dd>
+<dt><strong>Journal</strong></dt>
+<dd>
+Every request, grant, denial and revocation is logged:
+<strong>journalctl -t claude-sandbox</strong>.
+</dd>
+</dl>
+<p>The firewall grants are kernel set elements with timeouts, so a timed
+grant ends even if the manager is not running. Revoking also cuts
+connections that are already open.</p>
+<h1 id="restarting-claude">Restarting Claude</h1>
+<dl>
+<dt><strong>Restart Claude in the app’s own menu</strong></dt>
+<dd>
+Restarts only the app. The sandbox, the sandbox manager and all
+permissions granted for this session stay. A small init process inside
+the sandbox (sandbox-init) keeps the sandbox open while the app’s
+relaunch helper starts the new app process.
+</dd>
+<dt><strong>Restart Claude in the shield icon menu</strong></dt>
+<dd>
+Restarts the app, its sandbox and the sandbox manager, and reads your
+configuration again; use it after changing a setting. Permissions
+granted for the session end; <strong>Always</strong> permissions stay.
+If Claude is still working, the app may ask before it quits. Also
+available as <strong>claude-sandbox restart</strong>.
+</dd>
+</dl>
+<h1 id="keyring">Keyring</h1>
+<p>The app keeps its sign-in and other secrets (such as SSH passwords
+and environment variables it stores) encrypted with a key from your
+keyring. In hardened mode it reaches your keyring only through the
+keyring bridge of the sandbox manager:</p>
+<ul>
+<li>The bridge uses whatever keyring your desktop provides through the
+Secret Service interface: KDE Wallet (also through its own Secret
+Service name when “Use KWallet for the Secret Service interface” is
+off), GNOME Keyring or KeePassXC. Nothing needs to be selected per
+desktop.</li>
+<li>Every entry the app creates is marked as Claude’s. The app finds,
+reads, changes and deletes only marked entries. Your other secrets are
+invisible to it, even when it asks for them by their exact address;
+locking the keyring, creating or deleting collections and changing
+aliases are refused.</li>
+<li>Secrets travel encrypted between the app and your keyring; the
+bridge does not decrypt them.</li>
+<li>The entries appear in your keyring manager as Chromium Safe Storage
+and Chrome Safe Storage Control, with the attribute
+claude-desktop-sandbox.</li>
+</ul>
+<p>If no keyring is available, Claude keeps its sign-in in its home
+folder without a keyring (as with
+<strong>CLAUDE_KEYRING=basic</strong>), the app shows its own message
+about the missing keyring, and the sandbox manager explains once how to
+set one up: on KDE Plasma, turn on KDE Wallet in System Settings; on
+other desktops, install GNOME Keyring (app-crypt/gnome-keyring) or turn
+on the Secret Service integration of KeePassXC. Then choose
+<strong>Restart Claude</strong> in the shield icon menu. The status
+window and <strong>claude-sandbox status</strong> show which keyring is
+in use.</p>
+<h1 id="start-at-login-and-desktop-entries">Start at login and desktop
+entries</h1>
+<p>The program file is renamed to
+<em>/usr/lib/claude-desktop/claude-desktop.real</em> and mounted at its
+usual path <em>/usr/lib/claude-desktop/claude-desktop</em> only inside
+the sandbox. Outside, that path leads to the launcher. Entries the app
+wrote while it ran unconfined, such as a start-at-login entry in
+<em>~/.config/autostart</em> or service menus of the file manager,
+therefore start it in the sandbox.</p>
+<p>Inside the sandbox, the app’s own <strong>Start on login</strong>
+setting has no effect, because the app cannot write to your real
+autostart folder. To start Claude at login, add <strong>claude-desktop
+--startup</strong> to your desktop’s autostart settings.</p>
+<p>When the app ran unconfined, it also wrote its own copy of the
+desktop entry to <em>~/.local/share/applications</em>. That copy hides
+the sandbox items of the system entry, so the sandbox manager adds the
+missing items to it (only to copies the app marked as generated). If the
+items still do not appear in the icon’s menu on KDE Plasma, run
+<strong>kbuildsycoca6 --noincremental</strong>.</p>
+<h1 id="programs">Programs</h1>
+<p>Programs that Claude Code may run from the standard program
+directories (<em>/usr/bin</em>, <em>/usr/sbin</em>, <em>/bin</em>,
+<em>/sbin</em>) can be limited.</p>
+<dl>
+<dt><strong>CLAUDE_PROGRAMS=all</strong></dt>
+<dd>
+All installed programs are available (default).
+</dd>
+<dt><strong>CLAUDE_PROGRAMS=allow</strong></dt>
+<dd>
+Only a profile plus your list:
+<strong>CLAUDE_PROGRAMS_PROFILE=basic</strong> (shell, core utilities,
+find, grep, sed, awk, diff, archive tools and similar),
+<strong>developer</strong> (basic plus git, make, compilers, Python,
+Node.js, ripgrep, jq, curl and similar) or <strong>none</strong>,
+extended with <strong>CLAUDE_PROGRAMS_ALLOW</strong>.
+</dd>
+<dt><strong>CLAUDE_PROGRAMS=deny</strong></dt>
+<dd>
+All programs except those in <strong>CLAUDE_PROGRAMS_DENY</strong>, for
+example ssh, nc or rsync.
+</dd>
+</dl>
+<p>The lists apply when Claude starts. With
+<strong>CLAUDE_PROGRAMS_LIVE=1</strong> they can be changed while Claude
+runs, from the tray menu or with <strong>claude-sandbox programs
+allow</strong>|<strong>block</strong> <em>NAME</em>. Live mode is
+experimental: it needs a mount namespace of its own around the sandbox
+and may not work on every kernel or system. If it cannot start, Claude
+does not start and says so; set <strong>CLAUDE_PROGRAMS_LIVE=0</strong>
+to go back.</p>
+<p>Program lists are a convenience, not a security boundary. Claude
+Desktop contains a complete Node.js runtime and can do most of what a
+command-line tool does without one. Executables outside the standard
+directories, such as compiler internals under <em>/usr/libexec</em>, and
+programs the app places in its own home directory remain reachable. The
+boundaries that hold are the files, network and devices described
+above.</p>
+<h1 id="display-wayland-is-required">Display: Wayland is required</h1>
+<p>Under X11 every client can read the keyboard input and the screen
+content of every other window, so no sandbox can protect you there. The
+launcher refuses to start in an X11 session, and the app never receives
+the X11 socket. For X11 desktops, rebuild with USE=-hardened.</p>
+<p>Hardened profiles enable USE=hardened globally. On an X11 desktop
+with a hardened profile, add <strong>app-misc/claude-desktop
+-hardened</strong> to <em>/etc/portage/package.use</em>.</p>
+<p>On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX
+sockets outside the sandbox, such as the Xwayland socket, and signals to
+processes outside. On older kernels a warning is printed at every start;
+<strong>CLAUDE_REQUIRE_LANDLOCK=1</strong> turns it into an error.</p>
+<h1 id="d-bus-keyring-and-portals">D-Bus, keyring and portals</h1>
+<p>The app reaches the session bus only through xdg-dbus-proxy. Allowed:
+notifications, the tray icon, screen saver inhibition and these desktop
+portals: Settings, OpenURI, Notification, Inhibit and GlobalShortcuts
+(<strong>CLAUDE_PORTALS</strong>).</p>
+<p>Blocked: direct access to the Secret Service keyring and KWallet (the
+app uses the keyring bridge instead, see Keyring), the accessibility bus
+(it would let the app read the content of other windows), systemd,
+KLauncher, Flatpak and every other service. The system bus is off.</p>
+<p>Links open in your normal browser through the OpenURI portal. Local
+files are never opened outside the sandbox.</p>
+<p>The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be
+added to <strong>CLAUDE_PORTALS</strong>. They give access to the
+screen, to keyboard and mouse, or to the camera, so add them only for
+features you use.</p>
+<h1 id="devices-and-optional-access">Devices and optional access</h1>
+<dl>
+<dt><strong>Graphics</strong></dt>
+<dd>
+<em>/dev/dri</em> and NVIDIA devices are available
+(<strong>CLAUDE_GPU</strong>).
+</dd>
+<dt><strong>Cowork</strong></dt>
+<dd>
+<em>/dev/kvm</em> and <em>/dev/vhost-vsock</em> are available
+(<strong>CLAUDE_COWORK</strong>). Folders you share with Cowork must be
+inside a workspace.
+</dd>
+<dt><strong>Sound and microphone</strong></dt>
+<dd>
+Through the audio broker of the sandbox manager: playback is on
+(<strong>CLAUDE_SPEAKERS</strong>), the microphone asks when used
+(<strong>CLAUDE_MIC=ask</strong>; <strong>allow</strong> or
+<strong>deny</strong> to decide permanently).
+</dd>
+<dt><strong>SSH agent</strong></dt>
+<dd>
+Off. <strong>CLAUDE_SSH_AGENT=1</strong> passes your agent in; only
+sensible with a hardware token that requires a touch for every use.
+</dd>
+<dt><strong>System bus</strong></dt>
+<dd>
+Off. <strong>CLAUDE_SYSTEM_BUS=1</strong> allows sleep inhibition and
+battery state (login1, UPower).
+</dd>
+</dl>
+<h1 id="configuration">Configuration</h1>
+<p>System defaults are in <em>/etc/claude-desktop/hardened.conf</em>;
+your settings are in <em>~/.config/claude-desktop/hardened.conf</em>.
+<strong>Open my configuration</strong> in the shield icon menu (or
+<strong>claude-sandbox config</strong>) completes your file with all
+settings, commented out with their defaults and explanations, above a
+section with your own settings. To change a setting, remove the # in
+front of it. Your existing lines are kept unchanged (a copy of the file
+as it was is saved once as <em>hardened.conf.orig</em>),
+<strong>Always</strong> answers are added at the end, and settings added
+by later package versions are added in the same commented form. Both
+files use bash syntax and must be owned by root or by you. The app never
+sees the configuration, so it cannot widen its own access. Changes apply
+at the next start: choose <strong>Restart Claude</strong> in the shield
+icon menu.</p>
+<table>
+<colgroup>
+<col style="width: 35%" />
+<col style="width: 31%" />
+<col style="width: 32%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Variable</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>CLAUDE_WORKSPACES</td>
+<td>( ~/ClaudeWorkspace )</td>
+<td>Folders the app can see; append :ro for read-only</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_NETWORK</td>
+<td>internet</td>
+<td>internet, lan, host or none</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_LAN_ALLOW</td>
+<td>( )</td>
+<td>Local addresses or names allowed in internet mode:
+ADDRESS[/PREFIX][:PORT] or NAME[:PORT]</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_FORWARD_PORTS</td>
+<td>( )</td>
+<td>Sandbox ports reachable from this computer as 127.0.0.1:PORT</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_PORTALS</td>
+<td>( Settings OpenURI Notification Inhibit GlobalShortcuts )</td>
+<td>Desktop portals the app may use</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_ETC_ALLOW</td>
+<td>(see the system file)</td>
+<td>Entries of /etc that are visible</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_ETC_EXTRA</td>
+<td>( )</td>
+<td>Additional /etc entries</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_HOSTNAME</td>
+<td>claude-sandbox-XXXXXX</td>
+<td>Host name inside the sandbox; the computer’s name in your Claude
+account</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_HIDE_PATHS</td>
+<td>( /usr/local /usr/src )</td>
+<td>Directories hidden inside /usr</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_EXTRA_RO_PATHS</td>
+<td>( )</td>
+<td>Additional host paths shared read-only, e.g. /opt/tool</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_RO_HOME_PATHS</td>
+<td>fonts, themes, git identity</td>
+<td>Paths of your home shared read-only</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_HOME_DIR</td>
+<td>see Files</td>
+<td>The app’s private home directory</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_MANAGER</td>
+<td>1</td>
+<td>Sandbox manager: tray icon, prompts, live grants</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_MIC</td>
+<td>ask</td>
+<td>Microphone: ask, allow or deny</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_SPEAKERS</td>
+<td>1</td>
+<td>Sound playback</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_KEYRING</td>
+<td>own</td>
+<td>Keyring: own (the app’s own entries in your keyring) or basic (no
+keyring)</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_PROGRAMS</td>
+<td>all</td>
+<td>Programs: all, allow or deny</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_PROGRAMS_PROFILE</td>
+<td>basic</td>
+<td>Base list for allow mode: basic, developer or none</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_PROGRAMS_ALLOW, CLAUDE_PROGRAMS_DENY</td>
+<td>( )</td>
+<td>Additional allowed or blocked program names</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_PROGRAMS_LIVE</td>
+<td>0</td>
+<td>Change program lists while Claude runs (experimental)</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_COWORK</td>
+<td>1</td>
+<td>KVM and vsock devices for Cowork</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_GPU</td>
+<td>1</td>
+<td>Graphics devices</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_SSH_AGENT</td>
+<td>0</td>
+<td>Your SSH agent</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_SYSTEM_BUS</td>
+<td>0</td>
+<td>login1 and UPower on the system bus</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_REQUIRE_LANDLOCK</td>
+<td>0</td>
+<td>Refuse to start without Landlock scoping</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_NOTIFY_FIRST_START</td>
+<td>1</td>
+<td>Show a notification on the first start</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_PASS_ENV</td>
+<td>( )</td>
+<td>Additional environment variables passed in, e.g. HTTPS_PROXY</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_APP_ARGS, CLAUDE_BWRAP_ARGS</td>
+<td>( )</td>
+<td>Extra arguments for the app and for bubblewrap</td>
+</tr>
+</tbody>
+</table>
+<p>Example: a project folder, read-only specifications and a corporate
+proxy on the local network.</p>
+<pre><code>CLAUDE_WORKSPACES=( &quot;${HOME}/ClaudeWorkspace&quot; &quot;${HOME}/projects/website&quot;
+                    &quot;${HOME}/Documents/specs:ro&quot; )
+CLAUDE_LAN_ALLOW=( &quot;10.20.0.5:3128&quot; )
+CLAUDE_PASS_ENV=( HTTPS_PROXY HTTP_PROXY NO_PROXY )</code></pre>
+<h1 id="sharing-single-files">Sharing single files</h1>
+<p><strong>claude-desktop-share</strong> <em>FILE</em>|<em>FOLDER</em>…
+copies files or folders into the <em>Inbox</em> folder of the first
+writable workspace. The app gets a copy; the folder the original lives
+in stays invisible. Existing files of the same name are kept as
+<em>name.<sub>1</sub></em> and so on.</p>
+<h1 id="options">Options</h1>
+<dl>
+<dt><strong>--network</strong>=<em>MODE</em></dt>
+<dd>
+Network mode for this start: <strong>internet</strong>,
+<strong>lan</strong>, <strong>host</strong> or <strong>none</strong>.
+Refused while Claude is running.
+</dd>
+<dt><strong>--about-hardened</strong></dt>
+<dd>
+Open this description in your web browser and exit.
+</dd>
+</dl>
+<p>All other arguments, such as claude:// links, are passed to the
+app.</p>
+<h1 id="the-claude-sandbox-command">The claude-sandbox command</h1>
+<dl>
+<dt><strong>claude-sandbox status</strong>
+[<strong>--json</strong>]</dt>
+<dd>
+What Claude may access now: network mode, microphone, programs,
+workspaces, active grants and recently blocked attempts.
+</dd>
+<dt><strong>claude-sandbox show</strong></dt>
+<dd>
+Open the status window.
+</dd>
+<dt><strong>claude-sandbox allow host</strong>
+<em>NAME</em>|<em>ADDRESS</em>[:<em>PORT</em>] [<strong>--for</strong>
+<em>DURATION</em> | <strong>--until-quit</strong> |
+<strong>--always</strong>]</dt>
+<dd>
+Allow a local server, by default for one hour. Durations such as 15m, 1h
+or 8h.
+</dd>
+<dt><strong>claude-sandbox allow mic</strong> [<strong>--for</strong>
+<em>DURATION</em> | <strong>--until-quit</strong>]</dt>
+<dd>
+Allow the microphone, by default for 15 minutes.
+</dd>
+<dt><strong>claude-sandbox revoke</strong>
+<strong>mic</strong>|<strong>all</strong>|<em>ID</em>|<em>NAME</em>|<em>ADDRESS</em>[:<em>PORT</em>]</dt>
+<dd>
+Withdraw a permission at once; IDs are shown by <strong>status</strong>.
+</dd>
+<dt><strong>claude-sandbox programs
+allow</strong>|<strong>block</strong> <em>NAME</em>
+[<strong>--always</strong>]</dt>
+<dd>
+Change the program list while Claude runs (live mode only).
+</dd>
+<dt><strong>claude-sandbox restart</strong></dt>
+<dd>
+Restart Claude, its sandbox and the sandbox manager; the configuration
+is read again.
+</dd>
+<dt><strong>claude-sandbox config</strong></dt>
+<dd>
+Complete your configuration with all settings and their defaults, print
+its path and open it.
+</dd>
+<dt><strong>claude-sandbox about</strong></dt>
+<dd>
+Open this description in your web browser.
+</dd>
+</dl>
+<h1 id="known-limitations">Known limitations</h1>
+<ul>
+<li>File dialogs and drag and drop only reach the workspace
+folders.</li>
+<li>Prompts need a notification server with action buttons (KDE Plasma
+and GNOME have one); the tray icon needs a StatusNotifier host (KDE
+Plasma; on GNOME the AppIndicator extension). Without them, use
+<strong>claude-sandbox status</strong> and <strong>allow</strong>.</li>
+<li>The microphone grant covers recording through the sound server;
+screen sharing and the camera go through desktop portals, which are off
+unless added to <strong>CLAUDE_PORTALS</strong>.</li>
+<li>Program lists limit the standard program directories only, see
+Programs.</li>
+<li>The keyring bridge needs a running Secret Service; the app may
+trigger the unlock prompt of your keyring.</li>
+<li>Files in Claude’s home folder were written by the app. Treat them
+like downloads when you open the folder from the shield icon menu.</li>
+<li>The sandbox limits what the app can see, not what it does with it:
+anything inside the sandbox can be sent to the internet, including to
+Anthropic, which the app needs to work.</li>
+<li>Anything the app writes into a workspace, such as scripts, Makefiles
+or git hooks, runs without the sandbox when you execute it yourself.
+Review it first.</li>
+<li>Desktop control features (computer use) are unavailable by
+design.</li>
+<li>Hardware details under <em>/sys/devices</em>, such as device models
+and serial numbers of USB devices, remain readable for graphics
+support.</li>
+<li>The About entry is in the menu of the Claude icon, not in the app’s
+own Help menu, because the app’s code is not modified.</li>
+<li>The unconfined app can still be started deliberately as
+<em>/usr/lib/claude-desktop/claude-desktop.real</em>; every path the app
+itself uses or writes leads into the sandbox.</li>
+</ul>
+<h1 id="recommended-additional-measures">Recommended additional
+measures</h1>
+<dl>
+<dt><strong>Hardware tokens</strong></dt>
+<dd>
+Keep SSH and GPG keys on a hardware token such as a YubiKey or an
+OpenPGP card. A compromised program can then use a key only while you
+touch the token, and can never copy it.
+</dd>
+<dt><strong>Canary file</strong></dt>
+<dd>
+Place a canary token, for example an AWS key from canarytokens.org, at
+<em>~/.local/share/claude-desktop-hardened/home/.aws/credentials</em>.
+The app has no reason to use it, and any use triggers an alert. To log
+every read access as well, run as root: <strong>auditctl -w</strong>
+<em>FULL-PATH</em> <strong>-p r -k claude-canary</strong>, and review
+with <strong>ausearch -k claude-canary</strong>.
+</dd>
+<dt><strong>Application firewall</strong></dt>
+<dd>
+OpenSnitch and similar tools show and limit where programs connect. They
+cannot block traffic to Anthropic, which the app needs, but they reveal
+connections to anywhere else, including those of commands run by Claude
+Code.
+</dd>
+<dt><strong>Updates</strong></dt>
+<dd>
+Updates in this overlay are added only after Anthropic’s signature and
+checksums are verified. Because the interface is loaded from claude.ai
+at run time, the sandbox remains the actual protection.
+</dd>
+</dl>
+<h1 id="troubleshooting">Troubleshooting</h1>
+<dl>
+<dt><strong>“hardened mode needs a Wayland session”</strong></dt>
+<dd>
+Log in to a Wayland session, or rebuild with USE=-hardened.
+</dd>
+<dt><strong>“cannot load the network rules (nftables)”</strong></dt>
+<dd>
+The kernel needs CONFIG_NF_TABLES, CONFIG_NF_TABLES_INET,
+CONFIG_NFT_REJECT and CONFIG_NFT_REJECT_INET. Until then, start with
+<strong>--network=none</strong> or <strong>--network=host</strong>.
+</dd>
+<dt><strong>pasta fails to start</strong></dt>
+<dd>
+The kernel needs CONFIG_TUN and network namespaces, and
+<em>/dev/net/tun</em> must be accessible to your user (systemd’s
+default).
+</dd>
+<dt><strong>Sign-in is requested again</strong></dt>
+<dd>
+Expected once after switching to hardened mode: the app uses its own
+home directory.
+</dd>
+<dt><strong>Cowork reports missing virtualization</strong></dt>
+<dd>
+Enable VT-x or AMD-V in the firmware, add your user to the kvm group and
+log in again, and load the vhost_vsock module.
+</dd>
+<dt><strong>A file or folder is not visible</strong></dt>
+<dd>
+Add the folder to <strong>CLAUDE_WORKSPACES</strong>, or copy the file
+in with <strong>claude-desktop-share</strong>.
+</dd>
+<dt><strong>No tray icon or no buttons in notifications</strong></dt>
+<dd>
+The desktop needs a StatusNotifier host and a notification server with
+actions. <strong>claude-sandbox status</strong> and
+<strong>claude-sandbox allow</strong> work everywhere.
+</dd>
+<dt><strong>“live program control is not available here”</strong></dt>
+<dd>
+The kernel or system does not allow the extra mount namespace. Set
+<strong>CLAUDE_PROGRAMS_LIVE=0</strong>; the lists then apply at start.
+</dd>
+<dt><strong>“Claude keeps its sign-in without a keyring”</strong></dt>
+<dd>
+No Secret Service was found; see Keyring.
+</dd>
+<dt><strong>Claude does not come back after Restart Claude</strong></dt>
+<dd>
+The launcher’s messages from the restart are in
+<em>~/.local/state/claude-desktop-hardened/restart.log</em>. If the app
+asked whether to quit and you cancelled, the restart is dropped after
+five minutes.
+</dd>
+<dt><strong>Messages are logged to the journal</strong></dt>
+<dd>
+<strong>journalctl -t claude-desktop</strong> shows why the launcher
+refused to start; <strong>journalctl -t claude-sandbox</strong> shows
+every permission decision.
+</dd>
+</dl>
+<h1 id="files">Files</h1>
+<dl>
+<dt><em>/usr/bin/claude-desktop</em></dt>
+<dd>
+The hardened launcher.
+</dd>
+<dt><em>/usr/lib/claude-desktop/claude-desktop.real</em></dt>
+<dd>
+The official, unmodified app, mounted as
+<em>/usr/lib/claude-desktop/claude-desktop</em> inside the sandbox.
+</dd>
+<dt><em>/usr/lib/claude-desktop/claude-desktop</em></dt>
+<dd>
+Outside the sandbox: leads to the launcher.
+</dd>
+<dt><em>/etc/claude-desktop/hardened.conf</em></dt>
+<dd>
+System configuration.
+</dd>
+<dt><em>~/.config/claude-desktop/hardened.conf</em></dt>
+<dd>
+Your configuration; never visible inside the sandbox.
+</dd>
+<dt><em>~/.local/share/claude-desktop-hardened/home</em></dt>
+<dd>
+The app’s private home directory.
+</dd>
+<dt><em>~/.local/state/claude-desktop-hardened</em></dt>
+<dd>
+Launcher state: the app’s machine ID and host name, the first-start
+marker and the log of the last restart.
+</dd>
+<dt><em>/usr/bin/claude-sandbox</em></dt>
+<dd>
+The sandbox manager (tray icon, prompts, audio broker, keyring bridge)
+and its command line.
+</dd>
+<dt><em>/usr/libexec/claude-desktop/</em></dt>
+<dd>
+Helpers: landlock-scope, sandbox-init (first process inside the sandbox;
+keeps it open while the app restarts itself), netns-init (firewall rules
+and network agent), mount-helper (live program lists) and the xdg-open
+replacement used inside the sandbox.
+</dd>
+<dt><em>/usr/share/claude-desktop/hardened.html</em></dt>
+<dd>
+This description as a web page.
+</dd>
+</dl>
+<h1 id="kernel-requirements">Kernel requirements</h1>
+<p>CONFIG_USER_NS, CONFIG_PID_NS, CONFIG_NET_NS, CONFIG_UTS_NS and
+CONFIG_IPC_NS for the namespaces; CONFIG_TUN for pasta;
+CONFIG_NF_TABLES, CONFIG_NF_TABLES_INET, CONFIG_NFT_REJECT and
+CONFIG_NFT_REJECT_INET for the network rules; CONFIG_SECURITY_LANDLOCK
+with “landlock” in CONFIG_LSM or in the lsm= boot parameter for IPC
+scoping (Linux 6.12 or newer); CONFIG_KVM and CONFIG_VHOST_VSOCK for
+Cowork.</p>
+<h1 id="see-also">See also</h1>
+<p><strong>bwrap</strong>(1), <strong>pasta</strong>(1),
+<strong>nft</strong>(8), <strong>xdg-dbus-proxy</strong>(1),
+<strong>landlock</strong>(7)</p>
+</body>
+</html>

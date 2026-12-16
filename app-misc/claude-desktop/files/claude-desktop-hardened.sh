@@ -1,0 +1,699 @@
+#!/usr/bin/env bash
+# Claude Desktop - hardened launcher (app-misc/claude-desktop[hardened]).
+#
+# Runs the official app inside a bubblewrap sandbox:
+#  - private home directory; only the configured workspace folders are visible
+#  - minimal view of the system: /usr read-only (without /usr/local and
+#    /usr/src), an allowlist of /etc with generated passwd, group, hosts,
+#    resolv.conf and machine-id, no /opt, /var, /srv, /mnt, /media or /root
+#  - own network namespace through pasta: internet only; this computer's
+#    localhost services and the local network are blocked (nftables)
+#  - Wayland only: refuses to start in an X11 session, never gets the X11 socket
+#  - session D-Bus only through xdg-dbus-proxy, limited to a short list of
+#    portals, notifications and the tray
+#  - own PID, IPC, UTS and user namespaces, cleared environment, no capabilities
+#  - Landlock scoping on Linux 6.12+: no abstract UNIX sockets and no signals
+#    outside the sandbox
+#  - optional program profiles for the standard program directories
+# While the app runs, the sandbox manager (claude-sandbox) shows the current
+# permissions in the tray and grants or withdraws network, microphone and
+# (experimental) program access without a restart.
+#
+# Configuration: /etc/claude-desktop/hardened.conf, overridden per user by
+# ~/.config/claude-desktop/hardened.conf (never visible inside the sandbox).
+# Documentation: man claude-desktop, or claude-desktop --about-hardened
+set -euo pipefail
+shopt -s nullglob
+
+APP_BIN=/usr/lib/claude-desktop/claude-desktop
+# The program file itself. Outside the sandbox APP_BIN only leads back to this
+# launcher, so start-at-login entries and other links the app wrote while it
+# ran unconfined cannot start it outside the sandbox. Inside, APP_REAL is
+# mounted at APP_BIN.
+APP_REAL=${APP_BIN}.real
+LIBEXEC=/usr/libexec/claude-desktop
+ABOUT_PAGE=/usr/share/claude-desktop/hardened.html
+SYS_CONF=/etc/claude-desktop/hardened.conf
+USER_CONF="${XDG_CONFIG_HOME:-${HOME}/.config}/claude-desktop/hardened.conf"
+STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/claude-desktop-hardened"
+# Name server address inside the sandbox; pasta passes the queries on to the
+# first name server of this computer.
+DNS_FORWARD=169.254.1.53
+# Bus name of the sandbox manager's keyring bridge (claude-sandbox).
+SECRETS_NAME=org.gentooplusplus.ClaudeSandbox.Secrets
+# Testing only: run another program in place of the app, inside the same sandbox.
+[[ -n ${CLAUDE_HARDENED_TEST_EXEC:-} ]] && APP_BIN=${CLAUDE_HARDENED_TEST_EXEC} APP_REAL=
+
+msg() { printf 'claude-desktop: %s\n' "$*" >&2; }
+
+notify() {
+	command -v notify-send >/dev/null || return 0
+	notify-send --app-name="Claude" --icon=claude-desktop "$1" "$2" 2>/dev/null || true
+}
+
+# Errors are also shown as a desktop notification, since the launcher is
+# usually started from the application menu without a terminal.
+die() {
+	msg "$*"
+	command -v logger >/dev/null && logger -t claude-desktop -- "$*" || true
+	notify "Claude (hardened) did not start" "$*"
+	exit 1
+}
+
+# --------------------------------------------------- launcher-only options ---
+network_override=
+app_cli=( )
+for arg in "$@"; do
+	case "${arg}" in
+		--about-hardened)
+			# Opened outside the sandbox, in your normal browser.
+			if [[ -r ${ABOUT_PAGE} ]] && command -v xdg-open >/dev/null \
+				&& xdg-open "file://${ABOUT_PAGE}" >/dev/null 2>&1; then
+				exit 0
+			fi
+			msg "see ${ABOUT_PAGE} or: man claude-desktop"
+			exit 0
+			;;
+		--network=*) network_override=${arg#--network=} ;;
+		*) app_cli+=( "${arg}" ) ;;
+	esac
+done
+
+# ---------------------------------------------------------------- defaults ---
+CLAUDE_WORKSPACES=( "${HOME}/ClaudeWorkspace" )
+CLAUDE_HOME_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/claude-desktop-hardened/home"
+CLAUDE_NETWORK=internet
+CLAUDE_LAN_ALLOW=( )
+CLAUDE_FORWARD_PORTS=( )
+CLAUDE_PORTALS=( Settings OpenURI Notification Inhibit GlobalShortcuts )
+CLAUDE_RO_HOME_PATHS=(
+	.config/fontconfig .local/share/fonts .fonts
+	.icons .local/share/icons .config/gtk-3.0 .config/gtk-4.0
+	.config/kdeglobals .gitconfig .config/git/config
+)
+CLAUDE_ETC_ALLOW=(
+	ld.so.cache ld.so.conf ld.so.conf.d
+	nsswitch.conf host.conf gai.conf
+	localtime timezone os-release
+	ssl/certs ssl/openssl.cnf ca-certificates pki
+	fonts xdg gtk-2.0 gtk-3.0 gtk-4.0 mime.types
+	drirc glvnd vulkan OpenCL
+	python-exec alternatives gitconfig
+)
+CLAUDE_ETC_EXTRA=( )
+CLAUDE_HIDE_PATHS=( /usr/local /usr/src )
+CLAUDE_EXTRA_RO_PATHS=( )
+CLAUDE_MANAGER=1
+CLAUDE_MIC=ask
+CLAUDE_KEYRING=own
+CLAUDE_HOSTNAME=
+CLAUDE_SPEAKERS=1
+CLAUDE_PROGRAMS=all
+CLAUDE_PROGRAMS_PROFILE=basic
+CLAUDE_PROGRAMS_ALLOW=( )
+CLAUDE_PROGRAMS_DENY=( )
+CLAUDE_PROGRAMS_LIVE=0
+CLAUDE_COWORK=1
+CLAUDE_GPU=1
+CLAUDE_SYSTEM_BUS=0
+CLAUDE_SSH_AGENT=0
+CLAUDE_REQUIRE_LANDLOCK=0
+CLAUDE_NOTIFY_FIRST_START=1
+CLAUDE_PASS_ENV=( )
+CLAUDE_APP_ARGS=( )
+CLAUDE_BWRAP_ARGS=( )
+
+# Program profiles for CLAUDE_PROGRAMS=allow. Names missing on this system
+# are skipped.
+PROFILE_BASIC=(
+	sh bash dash env ls cat cp mv rm mkdir rmdir ln chmod touch head tail wc
+	sort uniq cut tr tee date echo printf pwd basename dirname realpath readlink
+	stat test "[" true false sleep seq yes id whoami uname du df mktemp nproc od
+	md5sum sha1sum sha256sum sha512sum base64 expr paste join comm split fold
+	fmt nl tac shuf timeout install find xargs grep egrep fgrep sed awk gawk
+	diff cmp diff3 sdiff patch tar gzip gunzip zcat xz unxz xzcat bzip2 bunzip2
+	bzcat zstd unzstd less more file which ps kill getent locale
+)
+PROFILE_DEVELOPER=(
+	"${PROFILE_BASIC[@]}"
+	git make cmake ninja meson gcc g++ cc c++ cpp clang clang++ ld as ar nm
+	objdump strip pkg-config pkgconf python python3 pip pip3 perl node npm npx
+	corepack rg fd jq yq curl wget zip unzip go cargo rustc java javac
+)
+
+# Both files are plain bash, owned by root or by you.
+for conf in "${SYS_CONF}" "${USER_CONF}"; do
+	[[ -f ${conf} ]] || continue
+	owner=$(stat -c %u -- "${conf}")
+	[[ ${owner} == 0 || ${owner} == "${EUID}" ]] || die "${conf} is not owned by root or you"
+	[[ $(stat -c %A -- "${conf}") == ????????w? ]] && die "${conf} is world-writable"
+	# shellcheck disable=SC1090
+	source "${conf}"
+done
+# Earlier versions used CLAUDE_AUDIO=1 for microphone and sound.
+[[ ${CLAUDE_AUDIO:-0} == 1 ]] && CLAUDE_MIC=allow
+
+network=${network_override:-${CLAUDE_NETWORK}}
+case "${network}" in
+	internet|lan|host|none) ;;
+	*) die "unknown network mode '${network}' (use internet, lan, host or none)" ;;
+esac
+case "${CLAUDE_MIC}" in ask|allow|deny) ;; *) die "CLAUDE_MIC must be ask, allow or deny" ;; esac
+case "${CLAUDE_KEYRING}" in own|basic) ;; *) die "CLAUDE_KEYRING must be own or basic" ;; esac
+# Host name inside the sandbox; the app shows it as this computer's name in
+# your Claude account. Empty: claude-sandbox- plus six random characters,
+# chosen once per user and computer, so computers can be told apart without
+# sending their real names.
+if [[ -n ${CLAUDE_HOSTNAME} ]]; then
+	SANDBOX_HOSTNAME=${CLAUDE_HOSTNAME}
+else
+	# shellcheck disable=SC2174 # the mode is meant for the state folder itself
+	mkdir -p -m 0700 "${STATE_DIR}"
+	SANDBOX_HOSTNAME=$(cat -- "${STATE_DIR}/hostname" 2>/dev/null || true)
+	if [[ ! ${SANDBOX_HOSTNAME} =~ ^claude-sandbox-[0-9a-f]{6}$ ]]; then
+		uuid=$(</proc/sys/kernel/random/uuid)
+		SANDBOX_HOSTNAME=claude-sandbox-${uuid:0:6}
+		printf '%s\n' "${SANDBOX_HOSTNAME}" >"${STATE_DIR}/hostname"
+	fi
+fi
+host_re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+[[ ${#SANDBOX_HOSTNAME} -le 64 && ${SANDBOX_HOSTNAME} =~ ${host_re} ]] \
+	|| die "CLAUDE_HOSTNAME '${SANDBOX_HOSTNAME}' is not a valid host name"
+case "${CLAUDE_PROGRAMS}" in all|allow|deny) ;; *) die "CLAUDE_PROGRAMS must be all, allow or deny" ;; esac
+
+# ------------------------------------------------------------ preconditions ---
+(( EUID != 0 )) || die "refusing to run as root"
+[[ -n ${XDG_RUNTIME_DIR:-} && -d ${XDG_RUNTIME_DIR} ]] || die "XDG_RUNTIME_DIR is not set"
+
+# Wayland is required: under X11 any client can read the keyboard and the
+# screen of every other window, so a sandbox would protect nothing.
+if [[ ${XDG_SESSION_TYPE:-} == x11 ]]; then
+	die "hardened mode needs a Wayland session, this is X11. Log in to a Wayland session, or rebuild with USE=-hardened (unconfined)."
+fi
+wl_sock=${WAYLAND_DISPLAY:-}
+[[ -n ${wl_sock} && ${wl_sock} != /* ]] && wl_sock="${XDG_RUNTIME_DIR}/${wl_sock}"
+[[ -n ${wl_sock} && -S ${wl_sock} ]] \
+	|| die "no Wayland display found (WAYLAND_DISPLAY='${WAYLAND_DISPLAY:-}'). Hardened mode only runs in a Wayland session."
+
+# A second start while Claude runs only hands its arguments (e.g. a claude://
+# link) to the running app: it needs no network, manager or audio of its own.
+handoff=0
+if pgrep -u "${EUID}" -f -- "^${APP_BIN} --ozone-platform=wayland" >/dev/null; then
+	[[ -n ${network_override} ]] \
+		&& die "Claude is already running. Quit it first to start it with --network=${network_override}."
+	handoff=1
+	network=none
+fi
+
+manager=0
+if (( CLAUDE_MANAGER && ! handoff )); then
+	if command -v claude-sandbox >/dev/null; then manager=1
+	else msg "claude-sandbox is missing: no live permissions"; fi
+fi
+live=0
+[[ ${CLAUDE_PROGRAMS} != all ]] && (( CLAUDE_PROGRAMS_LIVE && manager )) && live=1
+
+tools=( bwrap xdg-dbus-proxy )
+[[ ${network} == internet || ${network} == lan ]] && tools+=( pasta )
+[[ ${network} == internet ]] && tools+=( nft )
+(( live )) && tools+=( unshare setpriv )
+for tool in "${tools[@]}"; do
+	command -v "${tool}" >/dev/null || die "'${tool}' is missing"
+done
+[[ -z ${CLAUDE_DESKTOP_SANDBOX:-} ]] || die "this is already the inside of the Claude sandbox"
+app_file=${APP_BIN}
+[[ -n ${APP_REAL} && -x ${APP_REAL} ]] && app_file=${APP_REAL}
+[[ -x ${app_file} ]] || die "${app_file} not found"
+[[ -n ${CLAUDE_HARDENED_TEST_EXEC:-} || $(head -c 4 -- "${app_file}" | od -An -c | tr -d ' ') == 177ELF ]] \
+	|| die "${app_file} is not the program file (reinstall app-misc/claude-desktop)"
+
+session_bus=${DBUS_SESSION_BUS_ADDRESS:-}
+if [[ -z ${session_bus} && -S ${XDG_RUNTIME_DIR}/bus ]]; then
+	session_bus="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+[[ -n ${session_bus} ]] || die "no D-Bus session bus found"
+
+# Per-session runtime directory: D-Bus proxy sockets, generated /etc files,
+# sockets for the manager and the shared /tmp that lets a second start reach
+# the running app. Only rt/tmp and single sockets are visible in the sandbox.
+rt="${XDG_RUNTIME_DIR}/claude-desktop-hardened"
+inst="${rt}/inst.$$"
+etc_dir="${rt}/etc.$$"
+# Mode 0700 is meant for the listed directories only; parents keep the umask.
+# shellcheck disable=SC2174
+mkdir -p -m 0700 "${rt}" "${rt}/tmp" "${STATE_DIR}" "${CLAUDE_HOME_DIR}"
+mkdir -m 0700 "${inst}" "${etc_dir}"
+home_real=$(realpath -- "${HOME}")
+conf_dir_real=$(realpath -m -- "$(dirname -- "${USER_CONF}")")
+state_real=$(realpath -- "${STATE_DIR}")
+sbhome_real=$(realpath -- "${CLAUDE_HOME_DIR}")
+
+SYNC_FDS=( )
+SOCKETS=( )
+cleanup() {
+	rm -f -- "${SOCKETS[@]}"
+	[[ -d ${etc_dir} ]] && rm -rf -- "${etc_dir}"
+	[[ -d ${inst} ]] && rm -rf -- "${inst}"
+	return 0
+}
+trap cleanup EXIT
+
+# A shared path must not expose your whole home, the launcher configuration or
+# state, otherwise the app could widen its own access for the next start.
+check_shared_path() {
+	local what=$1 path=$2 real
+	real=$(realpath -- "${path}")
+	case "${home_real}/" in "${real%/}/"*) die "${what} '${path}' contains your whole home directory";; esac
+	case "${conf_dir_real}/" in "${real%/}/"*) die "${what} '${path}' contains the launcher configuration (${conf_dir_real})";; esac
+	case "${state_real}/" in "${real%/}/"*) die "${what} '${path}' contains the launcher state (${state_real})";; esac
+	case "${real}/" in "${sbhome_real}/"*) die "${what} '${path}' is inside the sandbox home";; esac
+	printf '%s' "${real}"
+}
+
+# -------------------------------------------------------------- workspaces ---
+ws_args=( )
+ws_list=( )
+for entry in "${CLAUDE_WORKSPACES[@]}"; do
+	mode=rw path=${entry}
+	if [[ ${entry} == *:ro ]]; then mode=ro path=${entry%:ro}; fi
+	if [[ ! -e ${path} && ${path} == "${HOME}/ClaudeWorkspace" ]]; then
+		# shellcheck disable=SC2174
+		mkdir -p -m 0700 "${path}"
+	fi
+	[[ -d ${path} ]] || { msg "workspace '${path}' does not exist, skipped"; continue; }
+	real=$(check_shared_path workspace "${path}") || exit 1
+	if [[ ${mode} == ro ]]; then ws_args+=( --ro-bind "${real}" "${real}" ); ws_list+=( "${real} (read-only)" )
+	else ws_args+=( --bind "${real}" "${real}" ); ws_list+=( "${real}" ); fi
+done
+for path in "${CLAUDE_EXTRA_RO_PATHS[@]}"; do
+	[[ ${path} == /* ]] || die "CLAUDE_EXTRA_RO_PATHS entry '${path}' is not an absolute path"
+	[[ -e ${path} ]] || { msg "extra path '${path}' does not exist, skipped"; continue; }
+	real=$(check_shared_path "extra path" "${path}") || exit 1
+	ws_args+=( --ro-bind "${real}" "${real}" )
+done
+
+# ------------------------------------------------------------ D-Bus proxies ---
+# xdg-dbus-proxy writes one byte to --fd when it is ready and exits when that
+# pipe closes, i.e. when this launcher ends.
+start_proxy() {
+	local addr=$1 sock=$2 fifo fd
+	shift 2
+	fifo="${rt}/sync.$$.${RANDOM}"
+	rm -f -- "${sock}" "${fifo}"
+	mkfifo -m 0600 "${fifo}"
+	xdg-dbus-proxy "${addr}" "${sock}" --filter "$@" --fd=3 3>"${fifo}" &
+	exec {fd}<"${fifo}"
+	rm -f -- "${fifo}"
+	read -r -N 1 -t 10 -u "${fd}" _ || die "the D-Bus proxy did not start"
+	SYNC_FDS+=( "${fd}" )
+	SOCKETS+=( "${sock}" )
+}
+
+portal_rules=( )
+for p in "${CLAUDE_PORTALS[@]}"; do
+	portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" )
+done
+session_sock="${rt}/bus.$$"
+# The keyring bridge: the app's own entries in your keyring, nothing else.
+keyring_rules=( )
+(( manager )) && [[ ${CLAUDE_KEYRING} == own ]] && keyring_rules=( "--talk=${SECRETS_NAME}" )
+start_proxy "${session_bus}" "${session_sock}" \
+	"${portal_rules[@]}" "${keyring_rules[@]}" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Introspectable.*@/org/freedesktop/portal/desktop" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.host.portal.Registry.*@/org/freedesktop/portal/desktop" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*" \
+	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*" \
+	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop/*" \
+	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop" \
+	--talk=org.freedesktop.Notifications \
+	--talk=org.kde.StatusNotifierWatcher \
+	--talk=com.canonical.AppMenu.Registrar \
+	--talk=org.freedesktop.ScreenSaver \
+	--talk=org.freedesktop.PowerManagement \
+	--own=org.kde.StatusNotifierItem-2-1 \
+	--own=org.kde.StatusNotifierItem-2-2 \
+	--own=org.kde.StatusNotifierItem-2-3 \
+	--own=org.kde.StatusNotifierItem-2-4
+
+sys_args=( )
+if (( CLAUDE_SYSTEM_BUS )) && [[ -S /run/dbus/system_bus_socket ]]; then
+	system_sock="${rt}/system-bus.$$"
+	start_proxy "unix:path=/run/dbus/system_bus_socket" "${system_sock}" \
+		"--call=org.freedesktop.login1=org.freedesktop.login1.Manager.Inhibit@/org/freedesktop/login1" \
+		"--call=org.freedesktop.login1=org.freedesktop.DBus.Properties.Get@/org/freedesktop/login1" \
+		"--broadcast=org.freedesktop.login1=org.freedesktop.login1.Manager.*@/org/freedesktop/login1" \
+		--talk=org.freedesktop.UPower
+	sys_args+=( --ro-bind "${system_sock}" /run/dbus/system_bus_socket )
+fi
+
+# ------------------------------------------------------------------ network ---
+uid=$(id -u) gid=$(id -g) uname=$(id -un) gname=$(id -gn)
+hosts_extra=( )
+
+net_args=( )
+runner=( )
+landlock=( "${LIBEXEC}/landlock-scope" )
+(( CLAUDE_REQUIRE_LANDLOCK )) && landlock+=( --require )
+agent_sock=-
+
+case "${network}" in
+	internet|lan)
+		printf 'nameserver %s\n' "${DNS_FORWARD}" >"${etc_dir}/resolv.conf"
+		# No port forwarding in either direction unless configured, and the
+		# gateway address is not mapped to this computer's loopback.
+		pasta_args=( --config-net --quiet -4 -u none -T none -U none --no-map-gw --dns-forward "${DNS_FORWARD}" )
+		if (( ${#CLAUDE_FORWARD_PORTS[@]} )); then
+			for port in "${CLAUDE_FORWARD_PORTS[@]}"; do
+				[[ ${port} =~ ^[0-9]{1,5}$ ]] || die "invalid port '${port}' in CLAUDE_FORWARD_PORTS"
+				pasta_args+=( -t "127.0.0.1/${port}" )
+			done
+		else
+			pasta_args+=( -t none )
+		fi
+		rules=-
+		if [[ ${network} == internet ]]; then
+			# Private, link-local, multicast and reserved ranges, plus every
+			# subnet this computer is directly connected to.
+			blocked=( 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
+				172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15
+				224.0.0.0/4 240.0.0.0/4 )
+			while read -r iface dest gw _ _ _ _ mask _; do
+				[[ ${iface} == Iface || ${iface} == lo ]] && continue
+				[[ ${gw} == 00000000 && ${dest} != 00000000 ]] || continue
+				m=$(( 16#${mask} )) bits=0
+				while (( m )); do bits=$(( bits + (m & 1) )); m=$(( m >> 1 )); done
+				blocked+=( "$(( 16#${dest:6:2} )).$(( 16#${dest:4:2} )).$(( 16#${dest:2:2} )).$(( 16#${dest:0:2} ))/${bits}" )
+			done </proc/net/route
+			# Permanent exceptions: addresses, networks or names (resolved on
+			# this computer; a name gets one line in the sandbox's /etc/hosts).
+			allow_rules=( )
+			for entry in "${CLAUDE_LAN_ALLOW[@]}"; do
+				port=
+				if [[ ${entry} =~ ^(.+):([0-9]{1,5})$ ]]; then entry=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}; fi
+				addrs=( )
+				if [[ ${entry} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
+					addrs=( "${entry}" )
+				elif [[ ${entry} =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; then
+					mapfile -t addrs < <(getent ahostsv4 "${entry}" 2>/dev/null | awk '{print $1}' | sort -u)
+					(( ${#addrs[@]} )) || { msg "CLAUDE_LAN_ALLOW: cannot resolve '${entry}', skipped"; continue; }
+					for a in "${addrs[@]}"; do hosts_extra+=( "${a}"$'\t'"${entry}" ); done
+				else
+					die "invalid CLAUDE_LAN_ALLOW entry '${entry}' (use ADDRESS[/PREFIX][:PORT] or NAME[:PORT])"
+				fi
+				for a in "${addrs[@]}"; do
+					if [[ -n ${port} ]]; then
+						allow_rules+=( "ip daddr ${a} meta l4proto { tcp, udp } th dport ${port} accept" )
+					else
+						allow_rules+=( "ip daddr ${a} accept" )
+					fi
+				done
+			done
+			rules="${inst}/nft"
+			{
+				echo "table inet claude_sandbox {"
+				echo "  set grant_hosts { type ipv4_addr; flags timeout; }"
+				echo "  set grant_ports { type ipv4_addr . inet_proto . inet_service; flags timeout; }"
+				echo "  chain output {"
+				echo "    type filter hook output priority filter; policy accept;"
+				echo "    oif \"lo\" accept"
+				echo "    ip daddr ${DNS_FORWARD} meta l4proto { tcp, udp } th dport 53 accept"
+				printf '    %s\n' "${allow_rules[@]}"
+				echo "    ip daddr @grant_hosts accept"
+				echo "    ip daddr . meta l4proto . th dport @grant_ports accept"
+				# Only connection attempts are reported; ICMP (such as an error reply
+				# to a late DNS answer) is refused without a prompt.
+				echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } meta l4proto { tcp, udp } meta nftrace set 1"
+				echo "    ip daddr { $(IFS=,; echo "${blocked[*]}") } counter reject with icmpx type admin-prohibited"
+				echo "    meta nfproto ipv6 counter reject with icmpx type admin-prohibited"
+				echo "  }"
+				echo "}"
+			} >"${rules}"
+			(( manager )) && agent_sock="${inst}/agent.sock"
+		fi
+		# pasta starts the command as root of a new user and network namespace;
+		# netns-init loads the rules and starts the network agent there, and
+		# bubblewrap then drops back to you.
+		runner=( pasta "${pasta_args[@]}" -- "${LIBEXEC}/netns-init" "${rules}" "${agent_sock}" "${landlock[@]}" -- bwrap )
+		net_args=( --uid "${uid}" --gid "${gid}" )
+		;;
+	none)
+		: >"${etc_dir}/resolv.conf"
+		runner=( "${landlock[@]}" -- bwrap )
+		net_args=( --unshare-net )
+		;;
+	host)
+		cat /etc/resolv.conf >"${etc_dir}/resolv.conf" 2>/dev/null || : >"${etc_dir}/resolv.conf"
+		runner=( "${landlock[@]}" -- bwrap )
+		net_args=( --ro-bind-try /run/systemd/resolve /run/systemd/resolve )
+		;;
+esac
+
+# --------------------------------------------------------------- programs ---
+prog_dirs=( )
+for d in /usr/bin /usr/sbin /bin /sbin; do
+	[[ -d ${d} && ! -L ${d} ]] && prog_dirs+=( "${d}" )
+done
+prog_names=( )
+case "${CLAUDE_PROGRAMS}" in
+	allow)
+		case "${CLAUDE_PROGRAMS_PROFILE}" in
+			basic) prog_names=( "${PROFILE_BASIC[@]}" ) ;;
+			developer) prog_names=( "${PROFILE_DEVELOPER[@]}" ) ;;
+			none) prog_names=( ) ;;
+			*) die "CLAUDE_PROGRAMS_PROFILE must be basic, developer or none" ;;
+		esac
+		# The sandbox itself needs these.
+		prog_names+=( "${CLAUDE_PROGRAMS_ALLOW[@]}" sh bash xdg-open gdbus )
+		(( CLAUDE_COWORK )) && prog_names+=( qemu-system-x86_64 )
+		;;
+	deny) prog_names=( "${CLAUDE_PROGRAMS_DENY[@]}" ) ;;
+esac
+prog_re='^[][A-Za-z0-9._+-]{1,64}$'
+for n in "${prog_names[@]}"; do
+	[[ ${n} =~ ${prog_re} ]] || die "invalid program name '${n}'"
+done
+prog_args=( )
+if (( live )); then
+	# EXPERIMENTAL: the program directories come from a staging mount that the
+	# mount helper changes while the app runs.
+	for d in "${prog_dirs[@]}"; do
+		s=${d#/}
+		prog_args+=( --ro-bind "${inst}/stage/${s//\//_}" "${d}" )
+	done
+	mkdir -m 0755 "${inst}/stage"
+	runner=( unshare --user --map-current-user --mount --keep-caps --
+		"${LIBEXEC}/mount-helper" "${inst}/stage" "${inst}/mount.sock" "${CLAUDE_PROGRAMS}"
+		"$(IFS=,; echo "${prog_names[*]}")" --
+		setpriv --inh-caps=-all --ambient-caps=-all -- "${runner[@]}" )
+elif [[ ${CLAUDE_PROGRAMS} == allow ]]; then
+	for d in "${prog_dirs[@]}"; do
+		prog_args+=( --tmpfs "${d}" )
+		for n in "${prog_names[@]}"; do
+			[[ -e ${d}/${n} ]] && prog_args+=( --ro-bind "${d}/${n}" "${d}/${n}" )
+		done
+		prog_args+=( --remount-ro "${d}" )
+	done
+elif [[ ${CLAUDE_PROGRAMS} == deny ]]; then
+	for d in "${prog_dirs[@]}"; do
+		for n in "${prog_names[@]}"; do
+			[[ -e ${d}/${n} || -L ${d}/${n} ]] && prog_args+=( --ro-bind /dev/null "${d}/${n}" )
+		done
+	done
+fi
+
+# ------------------------------------------------------------------- audio ---
+# The app reaches PulseAudio/PipeWire only through the manager's audio broker:
+# playback as configured, recording only after you allow the microphone.
+audio_args=( ) audio_etc=( ) audio_env=( ) audio_sock='' pulse_real="${XDG_RUNTIME_DIR}/pulse/native"
+if (( manager )) && [[ -S ${pulse_real} ]] && { (( CLAUDE_SPEAKERS )) || [[ ${CLAUDE_MIC} != deny ]]; }; then
+	mkdir -m 0700 "${inst}/pulse"
+	audio_sock="${inst}/pulse/native"
+	printf 'autospawn = no\nenable-shm = no\nenable-memfd = no\n' >"${etc_dir}/pulse-client.conf"
+	audio_args=( --bind "${inst}/pulse" "${XDG_RUNTIME_DIR}/pulse" )
+	audio_etc=( --ro-bind "${etc_dir}/pulse-client.conf" /etc/pulse/client.conf )
+	audio_env=( --setenv PULSE_SERVER "unix:${XDG_RUNTIME_DIR}/pulse/native" )
+elif (( ! manager && ! handoff )) && [[ ${CLAUDE_MIC} == allow && -S ${pulse_real} ]]; then
+	# Without the manager there are no live grants: direct access if allowed.
+	audio_args=( --ro-bind "${pulse_real}" "${XDG_RUNTIME_DIR}/pulse/native" )
+	audio_env=( --setenv PULSE_SERVER "unix:${XDG_RUNTIME_DIR}/pulse/native" )
+fi
+
+# ------------------------------------------------------------ /etc for the app ---
+printf 'root:x:0:0:root:/root:/sbin/nologin\n%s:x:%s:%s::%s:/bin/bash\nnobody:x:65534:65534:nobody:/var/empty:/sbin/nologin\n' \
+	"${uname}" "${uid}" "${gid}" "${HOME}" >"${etc_dir}/passwd"
+printf 'root:x:0:\n%s:x:%s:%s\nnobody:x:65534:\n' "${gname}" "${gid}" "${uname}" >"${etc_dir}/group"
+{
+	printf '127.0.0.1\tlocalhost %s\n::1\tlocalhost\n' "${SANDBOX_HOSTNAME}"
+	(( ${#hosts_extra[@]} )) && printf '%s\n' "${hosts_extra[@]}"
+} >"${etc_dir}/hosts"
+printf '%s\n' "${SANDBOX_HOSTNAME}" >"${etc_dir}/hostname"
+# A machine ID of its own, so the app cannot match it with other programs.
+[[ -s ${STATE_DIR}/machine-id ]] || tr -d '-' </proc/sys/kernel/random/uuid >"${STATE_DIR}/machine-id"
+
+etc_list=( "${CLAUDE_ETC_ALLOW[@]}" "${CLAUDE_ETC_EXTRA[@]}" )
+etc_args=( --tmpfs /etc )
+for e in "${etc_list[@]}"; do
+	[[ ${e} != /* && ${e} != *..* ]] || die "invalid /etc entry '${e}'"
+	[[ -e /etc/${e} ]] && etc_args+=( --ro-bind "/etc/${e}" "/etc/${e}" )
+done
+# hosts is rewritten in place by the manager for live name grants.
+for f in passwd group hosts hostname resolv.conf; do
+	etc_args+=( --ro-bind "${etc_dir}/${f}" "/etc/${f}" )
+done
+etc_args+=( --ro-bind "${STATE_DIR}/machine-id" /etc/machine-id )
+etc_args+=( "${audio_etc[@]}" --remount-ro /etc )
+
+# ----------------------------------------------------------------- sandbox ---
+rundir=${XDG_RUNTIME_DIR}
+args=(
+	--unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try
+	--hostname "${SANDBOX_HOSTNAME}"
+	--die-with-parent --new-session --cap-drop ALL
+	--clearenv
+	"${net_args[@]}"
+	--ro-bind /usr /usr
+)
+for p in "${CLAUDE_HIDE_PATHS[@]}"; do
+	[[ ${p} == /* && -d ${p} ]] && args+=( --tmpfs "${p}" )
+done
+for d in bin sbin lib lib32 lib64; do
+	if [[ -L /${d} ]]; then args+=( --symlink "$(readlink "/${d}")" "/${d}" )
+	elif [[ -d /${d} ]]; then args+=( --ro-bind "/${d}" "/${d}" ); fi
+done
+args+=( "${prog_args[@]}" "${etc_args[@]}" )
+# Hardware the app needs for graphics; host network devices stay hidden.
+for s in block bus class dev devices; do
+	[[ -d /sys/${s} ]] && args+=( --ro-bind "/sys/${s}" "/sys/${s}" )
+done
+[[ -d /sys/class/net ]] && args+=( --tmpfs /sys/class/net )
+[[ -d /sys/devices/virtual/net ]] && args+=( --tmpfs /sys/devices/virtual/net )
+args+=(
+	--proc /proc
+	--dev /dev
+	--tmpfs /run
+	--perms 0700 --dir "${rundir}"
+	--ro-bind "${wl_sock}" "${rundir}/wayland-0"
+	--ro-bind "${session_sock}" "${rundir}/bus"
+	"${audio_args[@]}"
+	--tmpfs /var
+	--ro-bind "${STATE_DIR}/machine-id" /var/lib/dbus/machine-id
+	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig
+	--bind "${rt}/tmp" /tmp
+	--bind "${CLAUDE_HOME_DIR}" "${HOME}"
+	# Links opened by the app go to your browser through the OpenURI portal.
+	--ro-bind "${LIBEXEC}/xdg-open" /usr/bin/xdg-open
+	"${sys_args[@]}"
+)
+[[ ${app_file} != "${APP_BIN}" ]] && args+=( --ro-bind "${app_file}" "${APP_BIN}" )
+for rel in "${CLAUDE_RO_HOME_PATHS[@]}"; do
+	[[ -e ${HOME}/${rel} ]] && args+=( --ro-bind "${HOME}/${rel}" "${HOME}/${rel}" )
+done
+args+=( "${ws_args[@]}" )
+
+if (( CLAUDE_GPU )); then
+	args+=( --dev-bind-try /dev/dri /dev/dri )
+	for dev in /dev/nvidia*; do args+=( --dev-bind "${dev}" "${dev}" ); done
+fi
+if (( CLAUDE_COWORK )); then
+	args+=( --dev-bind-try /dev/kvm /dev/kvm --dev-bind-try /dev/vhost-vsock /dev/vhost-vsock )
+fi
+
+env_args=(
+	--setenv HOME "${HOME}"
+	--setenv USER "${uname}"
+	--setenv LOGNAME "${uname}"
+	--setenv SHELL /bin/bash
+	--setenv PATH /usr/sbin:/usr/bin:/sbin:/bin
+	--setenv XDG_RUNTIME_DIR "${rundir}"
+	--setenv XDG_SESSION_TYPE wayland
+	--setenv WAYLAND_DISPLAY wayland-0
+	--setenv DBUS_SESSION_BUS_ADDRESS "unix:path=${rundir}/bus"
+	--setenv TMPDIR /tmp
+	--setenv CLAUDE_DESKTOP_SANDBOX 1
+	# No accessibility bus: AT-SPI would let the app read other windows.
+	--setenv NO_AT_BRIDGE 1
+	--setenv GTK_A11Y none
+	--setenv GIO_USE_PORTALS 1
+	"${audio_env[@]}"
+)
+(( CLAUDE_SYSTEM_BUS )) && [[ -n ${system_sock:-} ]] \
+	&& env_args+=( --setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/dbus/system_bus_socket )
+if (( CLAUDE_SSH_AGENT )) && [[ -S ${SSH_AUTH_SOCK:-} ]]; then
+	args+=( --ro-bind "${SSH_AUTH_SOCK}" "${rundir}/ssh-agent.sock" )
+	env_args+=( --setenv SSH_AUTH_SOCK "${rundir}/ssh-agent.sock" )
+fi
+for var in LANG LANGUAGE LC_ALL LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME LC_COLLATE \
+	LC_MONETARY LC_PAPER LC_MEASUREMENT TZ XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+	DESKTOP_SESSION KDE_FULL_SESSION KDE_SESSION_VERSION XCURSOR_THEME XCURSOR_SIZE \
+	GDK_SCALE GDK_DPI_SCALE GTK_THEME "${CLAUDE_PASS_ENV[@]}"; do
+	[[ -n ${!var:-} ]] && env_args+=( --setenv "${var}" "${!var}" )
+done
+
+app_args=(
+	--ozone-platform=wayland
+	# File dialogs run inside the sandbox and show only what it can see.
+	--xdg-portal-required-version=999
+	"${CLAUDE_APP_ARGS[@]}"
+)
+
+# ----------------------------------------------------------------- manager ---
+first_start=0
+if (( CLAUDE_NOTIFY_FIRST_START )) && [[ ! -e ${STATE_DIR}/first-start-notified ]]; then
+	first_start=1
+	: >"${STATE_DIR}/first-start-notified"
+fi
+if (( manager )); then
+	ws_joined=$(IFS=$'\x1f'; echo "${ws_list[*]}")
+	{
+		echo "NETWORK=${network}"
+		echo "AGENT_SOCKET=$([[ ${agent_sock} != - ]] && echo "${agent_sock}")"
+		echo "HOSTS_FILE=${etc_dir}/hosts"
+		echo "SANDBOX_HOSTNAME=${SANDBOX_HOSTNAME}"
+		echo "AUDIO_SOCKET=${audio_sock}"
+		echo "PULSE_REAL=${pulse_real}"
+		echo "SPEAKERS=${CLAUDE_SPEAKERS}"
+		echo "MIC=${CLAUDE_MIC}"
+		echo "KEYRING=${CLAUDE_KEYRING}"
+		echo "PROGRAMS=${CLAUDE_PROGRAMS}"
+		echo "PROGRAMS_LIVE=${live}"
+		echo "PROGRAMS_LIST=${prog_names[*]}"
+		echo "MOUNT_SOCKET=$( (( live )) && echo "${inst}/mount.sock")"
+		echo "WORKSPACES=${ws_joined}"
+		echo "WATCH_PID=$$"
+		echo "LAUNCHER=$(realpath -- "$0")"
+		echo "LAUNCH_ARGS=${network_override:+--network=${network_override}}"
+		echo "HOME_DIR=${CLAUDE_HOME_DIR}"
+		echo "FIRST_START=${first_start}"
+	} >"${inst}/instance.conf"
+	setsid claude-sandbox manager --instance "${inst}/instance.conf" </dev/null >/dev/null 2>&1 &
+	# The keyring bridge must be there before the app looks for a keyring.
+	if [[ ${CLAUDE_KEYRING} == own ]]; then
+		for _ in {1..50}; do [[ -e ${inst}/ready ]] && break; sleep 0.1; done
+		[[ -e ${inst}/ready ]] || msg "the sandbox manager did not start in time: no keyring this session"
+	fi
+elif (( first_start )); then
+	notify "Claude runs in hardened mode" \
+		"It sees only your workspace folders and reaches only the internet. Right-click the Claude icon and choose About hardened mode, or run: man claude-desktop"
+fi
+if [[ ${network_override} == lan || ${network_override} == host ]]; then
+	notify "Claude started with local network access" \
+		"Until you quit it, Claude can reach devices on your local network."
+fi
+
+# Sign-in and other secrets: through the keyring bridge into your keyring, or
+# (basic) in Claude's home folder.
+if [[ -e ${inst}/ready ]] && grep -qx 'KEYRING=own' "${inst}/ready"; then
+	app_args+=( --password-store=gnome-libsecret )
+	env_args+=( --setenv SECRET_SERVICE_BUS_NAME "${SECRETS_NAME}" )
+else
+	app_args+=( --password-store=basic )
+fi
+
+# Run in a subshell that closes the proxy pipes, so they stay out of the sandbox.
+(
+	for fd in "${SYNC_FDS[@]}"; do exec {fd}<&-; done
+	exec "${runner[@]}" "${args[@]}" "${env_args[@]}" "${CLAUDE_BWRAP_ARGS[@]}" \
+		-- "${LIBEXEC}/sandbox-init" -- "${APP_BIN}" "${app_args[@]}" "${app_cli[@]}"
+) || exit $?

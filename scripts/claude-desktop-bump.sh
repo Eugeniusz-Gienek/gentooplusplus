@@ -72,13 +72,16 @@ want_deb=$(awk -v v="${latest}" '
 	cur == v && $1 == "SHA256:" { print $2; exit }' "${work}/Packages")
 [[ -n ${want_deb} ]] || die "no SHA256 for ${latest} in the index"
 
+# Newest ebuild, possibly with a revision (e.g. 18.35363.2-r1); the new
+# version is copied from it and starts again without a revision.
 current=$(find "${pkgdir}" -maxdepth 1 -name 'claude-desktop-*.ebuild' -printf '%f\n' \
 	| sed 's/^claude-desktop-//; s/\.ebuild$//' | sort -V | tail -n1)
+current_pv=${current%-r[0-9]*}
 installed=$(portageq best_version / "${CP}" 2>/dev/null | sed 's|.*/claude-desktop-||') || true
 echo "    installed: ${installed:-none}   repository: ${current:-none}   upstream: ${latest}"
 
 (( check_only )) && exit 0
-if [[ ${current} == "${latest}" ]]; then
+if [[ ${current_pv} == "${latest}" ]]; then
 	echo ">>> The repository already has the newest version (${latest})."
 	exit 0
 fi
