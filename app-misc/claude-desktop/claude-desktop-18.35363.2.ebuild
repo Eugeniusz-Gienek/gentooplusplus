@@ -145,11 +145,13 @@ pkg_setup() {
 	# Soft checks only: USER_NS for the Chromium namespace sandbox (the SUID
 	# chrome-sandbox is the fallback), KVM + VHOST_VSOCK for the Cowork VM;
 	# for the hardened launcher namespaces (bubblewrap), TUN (pasta),
-	# nftables (network rules) and Landlock (IPC scoping).
+	# nftables (network rules), Landlock (IPC scoping) and seccomp (system
+	# call filter).
 	local CONFIG_CHECK="~USER_NS"
 	use cowork && CONFIG_CHECK+=" ~KVM ~VHOST_VSOCK"
 	use hardened && CONFIG_CHECK+=" ~PID_NS ~NET_NS ~UTS_NS ~IPC_NS ~TUN
-		~NF_TABLES ~NF_TABLES_INET ~NFT_REJECT ~NFT_REJECT_INET ~SECURITY_LANDLOCK"
+		~NF_TABLES ~NF_TABLES_INET ~NFT_REJECT ~NFT_REJECT_INET ~SECURITY_LANDLOCK
+		~SECCOMP ~SECCOMP_FILTER"
 	linux-info_pkg_setup
 	use hardened && python-single-r1_pkg_setup
 }
@@ -157,7 +159,7 @@ pkg_setup() {
 src_compile() {
 	if use hardened; then
 		local prog cmd
-		for prog in landlock-scope:landlock sandbox-init:init; do
+		for prog in landlock-scope:landlock sandbox-init:init seccomp-filter:seccomp; do
 			cmd=( "$(tc-getCC)" ${CPPFLAGS} ${CFLAGS} ${LDFLAGS}
 				-o "${prog%%:*}" "${FILESDIR}/${PN}-${prog#*:}.c" )
 			echo "${cmd[@]}"
@@ -202,7 +204,7 @@ src_install() {
 		newbin "${FILESDIR}/${PN}-hardened.sh" "${PN}"
 		newbin "${FILESDIR}/${PN}-share.sh" "${PN}-share"
 		exeinto "/usr/libexec/${PN}"
-		doexe landlock-scope sandbox-init
+		doexe landlock-scope sandbox-init seccomp-filter
 		newexe "${FILESDIR}/${PN}-xdg-open.sh" xdg-open
 		# Sandbox manager (tray, prompts, command line), network agent and the
 		# helper for live program lists.

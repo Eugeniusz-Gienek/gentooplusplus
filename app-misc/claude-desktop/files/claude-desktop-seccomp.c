@@ -1,0 +1,192 @@
+/*
+ * seccomp-filter - write the seccomp filter of the Claude Desktop sandbox.
+ * Proposed addition to app-misc/claude-desktop[hardened] (gentooplusplus overlay).
+ *
+ * Writes a classic BPF program to standard output, in the form bubblewrap
+ * reads with --seccomp FD. The filter is a short deny list: everything the
+ * app, Claude Code and Cowork use stays allowed, including the namespaces
+ * Chromium and a nested bubblewrap create. Refused:
+ *
+ *  - every system call ABI except x86_64 (int 0x80 and x32 would otherwise
+ *    reach the kernel without passing the checks below)
+ *  - socket(): address families other than UNIX, INET, INET6 and NETLINK
+ *    (AF_VSOCK only with --vsock, for Cowork); this covers AF_ALG, AF_PACKET,
+ *    AF_BLUETOOTH and the rarely used protocol modules the kernel loads on
+ *    demand. AF_NETLINK only for routing information and device events, so
+ *    nftables, xfrm and generic netlink are unreachable even from a user
+ *    namespace created inside the sandbox
+ *  - the kernel keyring (the session keyring is inherited from the caller)
+ *  - io_uring, bpf, perf_event_open, userfaultfd
+ *  - the new mount API (as Flatpak does); mount(2) stays for bubblewrap
+ *  - ioctl TIOCSTI and TIOCLINUX
+ *
+ * Usage: seccomp-filter [--vsock] >FILE
+ *
+ * Distributed under the terms of the GNU General Public License v2
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#ifndef __x86_64__
+#error "this filter is written for x86_64 only (the package is amd64 only)"
+#endif
+
+#ifndef AF_VSOCK
+#define AF_VSOCK 40
+#endif
+#define NETLINK_ROUTE_ 0
+#define NETLINK_KOBJECT_UEVENT_ 15
+#define X32_SYSCALL_BIT 0x40000000U
+
+#define OFF_NR offsetof(struct seccomp_data, nr)
+#define OFF_ARCH offsetof(struct seccomp_data, arch)
+/* low 32 bits of argument N (little endian) */
+#define OFF_ARG(n) (offsetof(struct seccomp_data, args) + 8 * (n))
+
+#define ERRNO(e) (SECCOMP_RET_ERRNO | ((e) & SECCOMP_RET_DATA))
+
+#define MAX_INSNS 128
+#define MAX_LABELS 16
+
+/* Jump targets are labels, resolved in emit(). */
+enum { L_NEXT = -1 };
+struct insn {
+	struct sock_filter f;
+	int jt, jf; /* label numbers, or L_NEXT */
+};
+
+static struct insn prog[MAX_INSNS];
+static int n_insns;
+static int label_pos[MAX_LABELS];
+
+static void add(uint16_t code, uint32_t k, int jt, int jf)
+{
+	if (n_insns >= MAX_INSNS) {
+		fprintf(stderr, "seccomp-filter: program too long\n");
+		_exit(1);
+	}
+	prog[n_insns].f = (struct sock_filter){ .code = code, .k = k };
+	prog[n_insns].jt = jt;
+	prog[n_insns].jf = jf;
+	n_insns++;
+}
+
+static void load(uint32_t off) { add(BPF_LD | BPF_W | BPF_ABS, off, L_NEXT, L_NEXT); }
+static void ret(uint32_t value) { add(BPF_RET | BPF_K, value, L_NEXT, L_NEXT); }
+static void jeq(uint32_t k, int jt, int jf) { add(BPF_JMP | BPF_JEQ | BPF_K, k, jt, jf); }
+static void jge(uint32_t k, int jt, int jf) { add(BPF_JMP | BPF_JGE | BPF_K, k, jt, jf); }
+static void label(int l) { label_pos[l] = n_insns; }
+
+static int resolve(int at, int target)
+{
+	if (target == L_NEXT)
+		return 0;
+	int off = label_pos[target] - (at + 1);
+	if (off < 0 || off > 255) {
+		fprintf(stderr, "seccomp-filter: jump out of range\n");
+		_exit(1);
+	}
+	return off;
+}
+
+enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_SOCKET, L_NETLINK, L_IOCTL };
+
+int main(int argc, char **argv)
+{
+	int vsock = 0;
+
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--vsock") == 0) {
+			vsock = 1;
+		} else {
+			fprintf(stderr, "usage: %s [--vsock] >FILE\n", argv[0]);
+			return 2;
+		}
+	}
+	if (isatty(STDOUT_FILENO)) {
+		fprintf(stderr, "seccomp-filter: refusing to write a binary filter to a terminal\n");
+		return 2;
+	}
+
+	static const uint32_t enosys[] = {
+		__NR_add_key, __NR_keyctl, __NR_request_key,
+		__NR_io_uring_setup, __NR_io_uring_enter, __NR_io_uring_register,
+		__NR_open_tree, __NR_move_mount, __NR_fsopen, __NR_fsconfig,
+		__NR_fsmount, __NR_fspick, __NR_mount_setattr,
+	};
+	static const uint32_t eperm[] = {
+		__NR_bpf, __NR_perf_event_open, __NR_userfaultfd,
+	};
+
+	/* Only the x86_64 ABI: the numbers below mean something else elsewhere. */
+	load(OFF_ARCH);
+	jeq(AUDIT_ARCH_X86_64, L_NEXT, L_ENOSYS);
+	load(OFF_NR);
+	jge(X32_SYSCALL_BIT, L_ENOSYS, L_NEXT);
+
+	jeq(__NR_socket, L_SOCKET, L_NEXT);
+	jeq(__NR_ioctl, L_IOCTL, L_NEXT);
+	for (size_t i = 0; i < sizeof(enosys) / sizeof(enosys[0]); i++)
+		jeq(enosys[i], L_ENOSYS, L_NEXT);
+	for (size_t i = 0; i < sizeof(eperm) / sizeof(eperm[0]); i++)
+		jeq(eperm[i], L_EPERM, L_NEXT);
+
+	/* Everything else is allowed. (Jumps only go forward: L_ALLOW is below.) */
+	ret(SECCOMP_RET_ALLOW);
+
+	/* socket(family, type, protocol): the kernel uses the low 32 bits. */
+	label(L_SOCKET);
+	load(OFF_ARG(0));
+	jeq(AF_UNIX, L_ALLOW, L_NEXT);
+	jeq(AF_INET, L_ALLOW, L_NEXT);
+	jeq(AF_INET6, L_ALLOW, L_NEXT);
+	if (vsock)
+		jeq(AF_VSOCK, L_ALLOW, L_NEXT);
+	jeq(AF_NETLINK, L_NETLINK, L_EAFNOSUPPORT);
+
+	label(L_NETLINK);
+	load(OFF_ARG(2));
+	jeq(NETLINK_ROUTE_, L_ALLOW, L_NEXT);
+	jeq(NETLINK_KOBJECT_UEVENT_, L_ALLOW, L_EPROTONOSUPPORT);
+
+	/* ioctl(fd, request, ...): request is an unsigned int in the kernel. */
+	label(L_IOCTL);
+	load(OFF_ARG(1));
+	jeq(TIOCSTI, L_EPERM, L_NEXT);
+	jeq(TIOCLINUX, L_EPERM, L_ALLOW);
+
+	label(L_ALLOW);
+	ret(SECCOMP_RET_ALLOW);
+	label(L_ENOSYS);
+	ret(ERRNO(ENOSYS));
+	label(L_EPERM);
+	ret(ERRNO(EPERM));
+	label(L_EAFNOSUPPORT);
+	ret(ERRNO(EAFNOSUPPORT));
+	label(L_EPROTONOSUPPORT);
+	ret(ERRNO(EPROTONOSUPPORT));
+
+	for (int i = 0; i < n_insns; i++) {
+		struct sock_filter f = prog[i].f;
+		if (BPF_CLASS(f.code) == BPF_JMP) {
+			f.jt = (uint8_t)resolve(i, prog[i].jt);
+			f.jf = (uint8_t)resolve(i, prog[i].jf);
+		}
+		if (fwrite(&f, sizeof(f), 1, stdout) != 1) {
+			perror("seccomp-filter: write");
+			return 1;
+		}
+	}
+	return fflush(stdout) == 0 ? 0 : 1;
+}

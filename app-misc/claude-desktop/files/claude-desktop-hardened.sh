@@ -14,6 +14,8 @@
 #  - own PID, IPC, UTS and user namespaces, cleared environment, no capabilities
 #  - Landlock scoping on Linux 6.12+: no abstract UNIX sockets and no signals
 #    outside the sandbox
+#  - seccomp filter: only the address families the app needs, no kernel
+#    keyring, io_uring, bpf or 32-bit system calls
 #  - optional program profiles for the standard program directories
 # While the app runs, the sandbox manager (claude-sandbox) shows the current
 # permissions in the tray and grants or withdraws network, microphone and
@@ -118,6 +120,7 @@ CLAUDE_GPU=1
 CLAUDE_SYSTEM_BUS=0
 CLAUDE_SSH_AGENT=0
 CLAUDE_REQUIRE_LANDLOCK=0
+CLAUDE_SECCOMP=1
 CLAUDE_NOTIFY_FIRST_START=1
 CLAUDE_PASS_ENV=( )
 CLAUDE_APP_ARGS=( )
@@ -374,6 +377,21 @@ if (( CLAUDE_SYSTEM_BUS )) && [[ -S /run/dbus/system_bus_socket ]]; then
 	sys_args+=( --ro-bind "${system_sock}" /run/dbus/system_bus_socket )
 fi
 
+# ------------------------------------------------------- system call filter ---
+# bubblewrap applies the filter (seccomp-filter) to the app and everything it
+# starts. It is opened as descriptor 9 right before bubblewrap runs: pasta
+# closes the descriptors it inherits.
+bwrap_cmd=( bwrap )
+if (( CLAUDE_SECCOMP )); then
+	seccomp_args=( )
+	# Cowork's helper talks to its virtual machine over AF_VSOCK.
+	(( CLAUDE_COWORK )) && seccomp_args+=( --vsock )
+	"${LIBEXEC}/seccomp-filter" "${seccomp_args[@]}" >"${inst}/seccomp.bpf" \
+		|| die "cannot write the system call filter (CLAUDE_SECCOMP=0 starts without it)"
+	# shellcheck disable=SC2016 # expanded by that shell, not here
+	bwrap_cmd=( /bin/sh -c 'exec 9<"$1" || exit 1; shift; exec "$@"' sh "${inst}/seccomp.bpf" bwrap --seccomp 9 )
+fi
+
 # ------------------------------------------------------------------ network ---
 uid=$(id -u) gid=$(id -g) uname=$(id -un) gname=$(id -gn)
 hosts_extra=( )
@@ -470,17 +488,17 @@ case "${network}" in
 		# pasta starts the command as root of a new user and network namespace;
 		# netns-init loads the rules and starts the network agent there, and
 		# bubblewrap then drops back to you.
-		runner=( pasta "${pasta_args[@]}" -- "${LIBEXEC}/netns-init" "${rules}" "${agent_sock}" "${landlock[@]}" -- bwrap )
+		runner=( pasta "${pasta_args[@]}" -- "${LIBEXEC}/netns-init" "${rules}" "${agent_sock}" "${landlock[@]}" -- "${bwrap_cmd[@]}" )
 		net_args=( --uid "${uid}" --gid "${gid}" )
 		;;
 	none)
 		: >"${etc_dir}/resolv.conf"
-		runner=( "${landlock[@]}" -- bwrap )
+		runner=( "${landlock[@]}" -- "${bwrap_cmd[@]}" )
 		net_args=( --unshare-net )
 		;;
 	host)
 		cat /etc/resolv.conf >"${etc_dir}/resolv.conf" 2>/dev/null || : >"${etc_dir}/resolv.conf"
-		runner=( "${landlock[@]}" -- bwrap )
+		runner=( "${landlock[@]}" -- "${bwrap_cmd[@]}" )
 		net_args=( --ro-bind-try /run/systemd/resolve /run/systemd/resolve )
 		;;
 esac
