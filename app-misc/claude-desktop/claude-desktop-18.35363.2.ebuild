@@ -13,7 +13,9 @@
 # USE=hardened replaces /usr/bin/claude-desktop with a bubblewrap launcher
 # (files/claude-desktop-hardened.sh): private home, workspace allowlist,
 # minimal /etc, own network namespace (pasta + nftables), Wayland only,
-# filtered D-Bus, Landlock IPC scoping, program profiles. The sandbox manager
+# filtered D-Bus (one interface on one object per desktop service), Landlock
+# IPC scoping, a seccomp filter (files/claude-desktop-seccomp.c), a Wayland
+# security context (files/claude-desktop-wayland-context.c), program profiles. The sandbox manager
 # (files/claude-sandbox.py, PyQt6 + jeepney) grants network, microphone and
 # program access while the app runs and bridges the app's own keyring
 # entries. The program file is renamed to claude-desktop.real and mounted at

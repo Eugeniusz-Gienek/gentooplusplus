@@ -27,7 +27,9 @@
 			<pkg>net-firewall/nftables</pkg> rules (internet only; localhost and local
 			network blocked unless allowed), Wayland only (refuses X11 sessions),
 			session D-Bus filtered by <pkg>sys-apps/xdg-dbus-proxy</pkg>, Landlock IPC
-			scoping on Linux 6.12+, optional program profiles. Includes the sandbox
+			scoping on Linux 6.12+, a seccomp filter, a Wayland security context
+			(the compositor withholds screen capture, input injection and clipboard
+			managers), optional program profiles. Includes the sandbox
 			manager (tray icon via <pkg>dev-python/pyqt6</pkg>) that asks before Claude
 			reaches a local address or the microphone, grants or withdraws access while
 			the app runs, restarts the app and bridges the app's own entries into the

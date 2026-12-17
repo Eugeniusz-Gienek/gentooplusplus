@@ -12,9 +12,12 @@
  *  - socket(): address families other than UNIX, INET, INET6 and NETLINK
  *    (AF_VSOCK only with --vsock, for Cowork); this covers AF_ALG, AF_PACKET,
  *    AF_BLUETOOTH and the rarely used protocol modules the kernel loads on
- *    demand. AF_NETLINK only for routing information and device events, so
- *    nftables, xfrm and generic netlink are unreachable even from a user
- *    namespace created inside the sandbox
+ *    demand. INET and INET6 only with TCP, UDP, ICMP and MPTCP (no SCTP,
+ *    L2TP, UDP-Lite and similar modules). AF_NETLINK only for routing
+ *    information and device events, so nftables, xfrm and generic netlink
+ *    are unreachable even from a user namespace created inside the sandbox
+ *  - socketpair(): AF_UNIX only (it loads protocol modules as socket() does)
+ *  - syslog(2): reading the kernel log
  *  - the kernel keyring (the session keyring is inherited from the caller)
  *  - io_uring, bpf, perf_event_open, userfaultfd
  *  - the new mount API (as Flatpak does); mount(2) stays for bubblewrap
@@ -28,6 +31,7 @@
 #include <errno.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <netinet/in.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -45,6 +49,7 @@
 #ifndef AF_VSOCK
 #define AF_VSOCK 40
 #endif
+#define IPPROTO_MPTCP_ 262
 #define NETLINK_ROUTE_ 0
 #define NETLINK_KOBJECT_UEVENT_ 15
 #define X32_SYSCALL_BIT 0x40000000U
@@ -100,7 +105,8 @@ static int resolve(int at, int target)
 	return off;
 }
 
-enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_SOCKET, L_NETLINK, L_IOCTL };
+enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_SOCKET, L_INET, L_NETLINK,
+       L_SOCKETPAIR, L_IOCTL };
 
 int main(int argc, char **argv)
 {
@@ -126,7 +132,7 @@ int main(int argc, char **argv)
 		__NR_fsmount, __NR_fspick, __NR_mount_setattr,
 	};
 	static const uint32_t eperm[] = {
-		__NR_bpf, __NR_perf_event_open, __NR_userfaultfd,
+		__NR_bpf, __NR_perf_event_open, __NR_userfaultfd, __NR_syslog,
 	};
 
 	/* Only the x86_64 ABI: the numbers below mean something else elsewhere. */
@@ -136,6 +142,7 @@ int main(int argc, char **argv)
 	jge(X32_SYSCALL_BIT, L_ENOSYS, L_NEXT);
 
 	jeq(__NR_socket, L_SOCKET, L_NEXT);
+	jeq(__NR_socketpair, L_SOCKETPAIR, L_NEXT);
 	jeq(__NR_ioctl, L_IOCTL, L_NEXT);
 	for (size_t i = 0; i < sizeof(enosys) / sizeof(enosys[0]); i++)
 		jeq(enosys[i], L_ENOSYS, L_NEXT);
@@ -149,16 +156,31 @@ int main(int argc, char **argv)
 	label(L_SOCKET);
 	load(OFF_ARG(0));
 	jeq(AF_UNIX, L_ALLOW, L_NEXT);
-	jeq(AF_INET, L_ALLOW, L_NEXT);
-	jeq(AF_INET6, L_ALLOW, L_NEXT);
+	jeq(AF_INET, L_INET, L_NEXT);
+	jeq(AF_INET6, L_INET, L_NEXT);
 	if (vsock)
 		jeq(AF_VSOCK, L_ALLOW, L_NEXT);
 	jeq(AF_NETLINK, L_NETLINK, L_EAFNOSUPPORT);
+
+	/* INET/INET6 protocol: 0 (default), ICMP, TCP, UDP, ICMPv6, MPTCP. */
+	label(L_INET);
+	load(OFF_ARG(2));
+	jeq(0, L_ALLOW, L_NEXT);
+	jeq(IPPROTO_ICMP, L_ALLOW, L_NEXT);
+	jeq(IPPROTO_TCP, L_ALLOW, L_NEXT);
+	jeq(IPPROTO_UDP, L_ALLOW, L_NEXT);
+	jeq(IPPROTO_ICMPV6, L_ALLOW, L_NEXT);
+	jeq(IPPROTO_MPTCP_, L_ALLOW, L_EPROTONOSUPPORT);
 
 	label(L_NETLINK);
 	load(OFF_ARG(2));
 	jeq(NETLINK_ROUTE_, L_ALLOW, L_NEXT);
 	jeq(NETLINK_KOBJECT_UEVENT_, L_ALLOW, L_EPROTONOSUPPORT);
+
+	/* socketpair(family, ...): only UNIX makes sense, and others load modules. */
+	label(L_SOCKETPAIR);
+	load(OFF_ARG(0));
+	jeq(AF_UNIX, L_ALLOW, L_EAFNOSUPPORT);
 
 	/* ioctl(fd, request, ...): request is an unsigned int in the kernel. */
 	label(L_IOCTL);

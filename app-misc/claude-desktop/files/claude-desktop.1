@@ -37,7 +37,8 @@ claude-desktop - start Claude Desktop in a hardened sandbox
 .PP
 \f[B]claude-desktop\f[R] starts the official Claude Desktop app for
 Linux inside a sandbox built from bubblewrap, pasta, nftables,
-xdg-dbus-proxy and Landlock.
+xdg-dbus-proxy, Landlock, a seccomp filter and a Wayland security
+context.
 The app itself is installed unmodified from Anthropic\[cq]s signed
 package; the sandbox is built around it each time it starts.
 .PP
@@ -162,7 +163,8 @@ with IPv4 internet access only.
 .TP
 \f[B]internet\f[R] (default)
 Connections to the internet work.
-Blocked: this computer\[cq]s localhost services, private address ranges
+Blocked: this computer\[cq]s own services, on any of its addresses
+(including VPN, container and bridge addresses), private address ranges
 (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), link-local,
 multicast and reserved ranges, and every subnet this computer is
 directly connected to.
@@ -171,7 +173,8 @@ these queries to the first name server of this computer.
 .TP
 \f[B]lan\f[R]
 As \f[B]internet\f[R], but the local network is reachable.
-This computer\[cq]s localhost services stay blocked.
+This computer\[cq]s own services stay blocked, on all of its addresses.
+Prompts and live grants belong to \f[B]internet\f[R] mode.
 .TP
 \f[B]host\f[R]
 No network isolation: the app shares this computer\[cq]s network,
@@ -234,11 +237,19 @@ icon\[cq]s right-click menu (\f[B]Sandbox permissions\f[R]).
 \f[B]Network prompts\f[R]
 When Claude tries to reach a blocked local address, a notification names
 the address, port and, when known, its host name, with the buttons
-\f[B]Allow 1 hour\f[R], \f[B]Until Claude quits\f[R], \f[B]Always\f[R]
-and \f[B]Deny\f[R].
+\f[B]Review\&...\f[R] and \f[B]Deny\f[R].
+\f[B]Review\&...\f[R] opens the sandbox manager\[cq]s own window with
+the request filled in, where you choose 15 minutes, 1 hour, 8 hours,
+until Claude quits or always.
 A grant covers that address and port only.
 After \f[B]Deny\f[R] the same address does not ask again for five
 minutes; an unanswered notification counts as no for one minute.
+No notification button grants access by itself: the app can talk to the
+notification service too, and on some desktops it could change another
+program\[cq]s notification or press its buttons (KDE Plasma accepts both
+from any program).
+At most three questions are open at a time; further attempts are listed
+under Recently blocked.
 .TP
 \f[B]Allow a local server\f[R]
 From the tray menu, the status window or \f[B]claude-sandbox allow
@@ -253,14 +264,16 @@ Durations: 15 minutes, 1 hour, 8 hours, until Claude quits, or always.
 The app reaches your sound server only through the manager\[cq]s audio
 broker.
 Playback works (\f[B]CLAUDE_SPEAKERS\f[R]).
-When the app starts recording, a notification asks: \f[B]Allow 15
-minutes\f[R], \f[B]Allow 1 hour\f[R], \f[B]Until Claude quits\f[R] or
-\f[B]Deny\f[R].
+When the app starts recording, a notification asks, with
+\f[B]Review\&...\f[R] and \f[B]Deny\f[R]; the microphone is turned on in
+the status window (15 minutes, 1 hour or until Claude quits), and the
+recording waits up to a minute for that.
 Revoking, from the tray, the status window or \f[B]claude-sandbox revoke
 mic\f[R], or the end of the grant stops running recordings at once.
 The broker also refuses commands that would load sound server modules,
-change devices, move or stop other programs\[cq] streams, or list other
-programs\[cq] streams and clients.
+change devices, change, move or stop other programs\[cq] streams, list
+other programs\[cq] streams and clients, stop the sound server, or use
+shared memory.
 .TP
 \f[B]Always\f[R]
 An \f[B]Always\f[R] decision is written to
@@ -326,6 +339,10 @@ KeePassXC.
 Then choose \f[B]Restart Claude\f[R] in the shield icon menu.
 The status window and \f[B]claude-sandbox status\f[R] show which keyring
 is in use.
+If the sandbox manager does not start within 20 seconds, Claude does not
+start either: starting without the bridge would move the sign-in out of
+your keyring and sign you out.
+\f[B]CLAUDE_KEYRING=basic\f[R] starts without a keyring.
 .SH START AT LOGIN AND DESKTOP ENTRIES
 .PP
 The program file is renamed to
@@ -400,6 +417,18 @@ On an X11 desktop with a hardened profile, add
 \f[B]app-misc/claude-desktop -hardened\f[R] to
 \f[I]/etc/portage/package.use\f[R].
 .PP
+On its own socket, the compositor trusts every client: KDE Plasma (KWin)
+and wlroots compositors such as sway offer screen capture, input
+injection, clipboard managers and window lists there.
+The launcher therefore asks the compositor for a socket of the app\[cq]s
+own with a Wayland security context (wp_security_context_v1), which
+marks its clients as sandboxed; the compositor then withholds those
+interfaces.
+KWin and wlroots compositors support it.
+Where the compositor does not, the app starts on the compositor\[cq]s
+own socket with a notice (\f[B]CLAUDE_WAYLAND_CONTEXT=auto\f[R]);
+\f[B]require\f[R] refuses to start then, \f[B]off\f[R] never uses it.
+.PP
 On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX
 sockets outside the sandbox, such as the Xwayland socket, and signals to
 processes outside.
@@ -411,6 +440,10 @@ The app reaches the session bus only through xdg-dbus-proxy.
 Allowed: notifications, the tray icon, screen saver inhibition and these
 desktop portals: Settings, OpenURI, Notification, Inhibit and
 GlobalShortcuts (\f[B]CLAUDE_PORTALS\f[R]).
+Each desktop service is limited to one interface on one object.
+A whole service name would not do: such names belong to the desktop
+shell itself (plasmashell, kded6, KWin or gnome-shell), whose other
+objects can run scripts.
 .PP
 Blocked: direct access to the Secret Service keyring and KWallet (the
 app uses the keyring bridge instead, see Keyring), the accessibility bus
@@ -418,13 +451,33 @@ app uses the keyring bridge instead, see Keyring), the accessibility bus
 KLauncher, Flatpak and every other service.
 The system bus is off.
 .PP
-Links open in your normal browser through the OpenURI portal.
+Links open in your normal browser through the OpenURI portal, which is
+limited to links.
 Local files are never opened outside the sandbox.
 .PP
 The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be
 added to \f[B]CLAUDE_PORTALS\f[R].
 They give access to the screen, to keyboard and mouse, or to the camera,
 so add them only for features you use.
+.SH SYSTEM CALL FILTER
+.PP
+bubblewrap applies a seccomp filter to the app and everything it starts
+(\f[B]CLAUDE_SECCOMP\f[R]).
+It refuses the kernel interfaces the app does not need, which are
+frequent targets of kernel exploits: network protocol families other
+than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and
+IPv6 protocols other than TCP, UDP, ICMP and MPTCP; netlink other than
+routing information and device events, so firewall (nftables) and other
+netlink interfaces stay unreachable even from a user namespace created
+inside the sandbox; the kernel keyring; io_uring, bpf, perf events and
+userfaultfd; the new mount interface; reading the kernel log; inserting
+characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system
+calls.
+Namespaces stay available, because Chromium\[cq]s own sandbox and a
+nested bubblewrap use them.
+In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot
+work under the filter\[cq]s no-new-privileges rule, and Chromium uses
+user namespaces instead.
 .SH DEVICES AND OPTIONAL ACCESS
 .TP
 \f[B]Graphics\f[R]
@@ -441,6 +494,9 @@ Through the audio broker of the sandbox manager: playback is on
 (\f[B]CLAUDE_SPEAKERS\f[R]), the microphone asks when used
 (\f[B]CLAUDE_MIC=ask\f[R]; \f[B]allow\f[R] or \f[B]deny\f[R] to decide
 permanently).
+Without the sandbox manager there is no sound: the sound server\[cq]s
+own socket would let the app load sound server modules, which run
+outside the sandbox.
 .TP
 \f[B]SSH agent\f[R]
 Off.
@@ -659,6 +715,29 @@ T}@T{
 Refuse to start without Landlock scoping
 T}
 T{
+CLAUDE_SECCOMP
+T}@T{
+1
+T}@T{
+System call filter (see System call filter)
+T}
+T{
+CLAUDE_WAYLAND_CONTEXT
+T}@T{
+auto
+T}@T{
+The app\[cq]s own Wayland socket with a security context: auto, require
+or off
+T}
+T{
+CLAUDE_KEEP_TERMINAL
+T}@T{
+0
+T}@T{
+Started from a terminal: 1 leaves the terminal to the app instead of
+writing its messages to a log file
+T}
+T{
 CLAUDE_NOTIFY_FIRST_START
 T}@T{
 1
@@ -747,6 +826,9 @@ Open this description in your web browser.
 .IP \[bu] 2
 File dialogs and drag and drop only reach the workspace folders.
 .IP \[bu] 2
+Permission prompts offer only \f[B]Review\&...\f[R] and \f[B]Deny\f[R];
+access is granted in the sandbox manager\[cq]s own windows.
+.IP \[bu] 2
 Prompts need a notification server with action buttons (KDE Plasma and
 GNOME have one); the tray icon needs a StatusNotifier host (KDE Plasma;
 on GNOME the AppIndicator extension).
@@ -827,6 +909,23 @@ The kernel needs CONFIG_TUN and network namespaces, and
 \f[I]/dev/net/tun\f[R] must be accessible to your user (systemd\[cq]s
 default).
 .TP
+\f[B]\[lq]no Wayland security context\[rq]\f[R]
+The compositor does not support wp_security_context_v1, so it trusts the
+app like any other window.
+KDE Plasma 6 and wlroots compositors support it.
+.TP
+\f[B]\[lq]the sandbox manager did not start within 20 seconds\[rq]\f[R]
+See \f[B]journalctl -t claude-sandbox\f[R]; with
+\f[B]CLAUDE_KEYRING=basic\f[R], Claude starts without the keyring
+bridge.
+.TP
+\f[B]Where are the app\[cq]s messages?\f[R]
+Started from a terminal, the app does not get that terminal: it could
+read what you type there later and send control sequences to it.
+Its messages go to
+\f[I]\[ti]/.local/state/claude-desktop-hardened/app.log\f[R];
+\f[B]CLAUDE_KEEP_TERMINAL=1\f[R] keeps them in the terminal.
+.TP
 \f[B]Sign-in is requested again\f[R]
 Expected once after switching to hardened mode: the app uses its own
 home directory.
@@ -885,7 +984,8 @@ The app\[cq]s private home directory.
 .TP
 \f[I]\[ti]/.local/state/claude-desktop-hardened\f[R]
 Launcher state: the app\[cq]s machine ID and host name, the first-start
-marker and the log of the last restart.
+marker, the app\[cq]s messages when started from a terminal and the log
+of the last restart.
 .TP
 \f[I]/usr/bin/claude-sandbox\f[R]
 The sandbox manager (tray icon, prompts, audio broker, keyring bridge)
@@ -893,9 +993,10 @@ and its command line.
 .TP
 \f[I]/usr/libexec/claude-desktop/\f[R]
 Helpers: landlock-scope, sandbox-init (first process inside the sandbox;
-keeps it open while the app restarts itself), netns-init (firewall rules
-and network agent), mount-helper (live program lists) and the xdg-open
-replacement used inside the sandbox.
+keeps it open while the app restarts itself), seccomp-filter (writes the
+system call filter), wayland-context (the app\[cq]s own Wayland socket),
+netns-init (firewall rules and network agent), mount-helper (live
+program lists) and the xdg-open replacement used inside the sandbox.
 .TP
 \f[I]/usr/share/claude-desktop/hardened.html\f[R]
 This description as a web page.
@@ -911,4 +1012,4 @@ Cowork.
 .SH SEE ALSO
 .PP
 \f[B]bwrap\f[R](1), \f[B]pasta\f[R](1), \f[B]nft\f[R](8),
-\f[B]xdg-dbus-proxy\f[R](1), \f[B]landlock\f[R](7)
+\f[B]xdg-dbus-proxy\f[R](1), \f[B]landlock\f[R](7), \f[B]seccomp\f[R](2)

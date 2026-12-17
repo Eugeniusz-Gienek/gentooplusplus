@@ -1551,6 +1551,7 @@ def run_manager(args):
             self.core = None
             self.notifier = Notifier()
             self.status_window = None
+            self.review_dialogs = set()
             self.sig_changed.connect(self.refresh, Qt.ConnectionType.QueuedConnection)
             self.sig_prompt_network.connect(self.do_prompt_network, Qt.ConnectionType.QueuedConnection)
             self.sig_prompt_mic.connect(self.do_prompt_mic, Qt.ConnectionType.QueuedConnection)
@@ -1589,13 +1590,16 @@ def run_manager(args):
             # button here grants anything: "Review" opens the status window,
             # which belongs to this manager, and access is allowed there.
             def answer(key):
-                if key in ("default", "review"):
-                    self.show_status()
                 self.core.answer_network(entry, "deny" if key == "deny" else "dismiss")
+                if key in ("default", "review"):
+                    # The request, filled in, in a window of this manager:
+                    # the duration (up to Always) is chosen there.
+                    self.show_status()
+                    self.review_host(target, f"Claude tried to reach {target}{name}.")
             self.notifier.show(
                 "Claude wants to reach a local address",
                 f"{target}{name}\nThis address is on your local network or this computer. "
-                "Review opens the sandbox window, where you can allow it.",
+                "Review... lets you allow it in a window of the sandbox manager.",
                 [("review", "Review..."), ("deny", "Deny")], answer)
 
         @pyqtSlot()
@@ -1720,9 +1724,19 @@ def run_manager(args):
             if ok and name.strip():
                 self.guarded(self.core.program, name.strip(), allow)
 
-        def ask_allow_host(self):
-            dlg = AllowDialog(self.core)
+        def ask_allow_host(self, target="", note=""):
+            dlg = AllowDialog(self.core, target, note)
             dlg.exec()
+
+        def review_host(self, target, note):
+            # One independent window per request, so several can be open.
+            dlg = AllowDialog(self.core, target, note)
+            # Kept until closed: without a parent, Python would delete it now.
+            self.review_dialogs.add(dlg)
+            dlg.finished.connect(lambda _result, d=dlg: self.review_dialogs.discard(d))
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
 
         def show_status(self):
             if self.status_window is None:
@@ -1733,7 +1747,7 @@ def run_manager(args):
             self.status_window.activateWindow()
 
     class AllowDialog(QDialog):
-        def __init__(self, core):
+        def __init__(self, core, target="", note=""):
             super().__init__()
             self.core = core
             self.setWindowTitle(TITLE)
@@ -1749,6 +1763,9 @@ def run_manager(args):
             form.addRow(QLabel("<b>Allow a local server</b>"))
             form.addRow(QLabel("Claude will be able to reach this address. Names are resolved "
                                "on this computer; the sandbox only gets this one entry."))
+            if note:
+                form.addRow(QLabel(note))
+            self.target.setText(target)
             form.addRow("Address or name:", self.target)
             form.addRow("For:", self.duration)
             box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
