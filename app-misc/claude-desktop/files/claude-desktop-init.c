@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -35,6 +36,25 @@
 #define HELPER_GRACE_S 2    /* new app may appear shortly after the helper ends */
 
 static const char *app_path;
+
+/*
+ * Nothing the launcher had open is meant for the app: it closes its own
+ * descriptors before the sandbox starts, but one it inherited itself (from a
+ * terminal or the program that started it) would otherwise pass through
+ * bubblewrap into the sandbox.
+ */
+static void close_inherited(void)
+{
+#ifdef __NR_close_range
+	if (syscall(__NR_close_range, 3U, ~0U, 0U) == 0)
+		return;
+#endif
+	long max = sysconf(_SC_OPEN_MAX);
+	if (max < 0 || max > 65536)
+		max = 65536;
+	for (int fd = 3; fd < max; fd++)
+		close(fd);
+}
 
 static double now_s(void)
 {
@@ -133,6 +153,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	app_path = argv[first];
+	close_inherited();
 
 	sigset_t set, old;
 	sigemptyset(&set);

@@ -61,6 +61,7 @@ SYSTEM_DESKTOP_FILE = f"/usr/share/applications/{DESKTOP_ENTRY}.desktop"
 USER_DESKTOP_FILE = os.path.join(DATA_HOME, "applications", f"{DESKTOP_ENTRY}.desktop")
 APP_BIN = "/usr/lib/claude-desktop/claude-desktop"
 SANDBOX_INIT = "/usr/libexec/claude-desktop/sandbox-init"
+LAUNCHER_NAME = "claude-desktop"
 
 FOREVER = float("inf")
 HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
@@ -146,12 +147,19 @@ def resolve(name, timeout=5):
     return result["ips"]
 
 
+HOST_NAME = re.compile(r"^[A-Za-z0-9._-]{1,253}$")
+
+
 def reverse_name(ip, timeout=2):
     result = {}
 
     def work():
         try:
-            result["name"] = socket.gethostbyaddr(ip)[0]
+            # Shown in notifications and windows, which render markup. Some
+            # name services (mDNS) return what another device chose.
+            name = socket.gethostbyaddr(ip)[0]
+            if HOST_NAME.match(name):
+                result["name"] = name
         except OSError:
             pass
     t = threading.Thread(target=work, daemon=True)
@@ -350,6 +358,72 @@ def quit_app(watch_pid):
         except OSError:
             pass
     return bool(targets)
+
+
+def kill_sandbox(launcher_pid):
+    """Ends a sandbox at once: SIGKILL to every process below its launcher,
+    which is the network helper, bubblewrap and with it everything inside the
+    sandbox, and the launcher's helpers. Unlike a request to quit, this is not
+    left to the app. The launcher itself then ends and tidies up."""
+    killed = 0
+    for p in descendants(launcher_pid):
+        if p == os.getpid():
+            continue
+        try:
+            os.kill(p, signal.SIGKILL)
+            killed += 1
+        except OSError:
+            pass
+    return killed
+
+
+def sandbox_roots():
+    """Where this user's Claude sandboxes hang in the process tree, seen from
+    outside: the launchers (bash running the claude-desktop script), and
+    bubblewrap or pasta started for the sandbox whose launcher is gone. These
+    run outside the sandbox, where the app cannot start or alter a process."""
+    launchers, orphans = [], []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{d}").st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        cl = cmdline(int(d))
+        name = os.path.basename(cl[0]) if cl else ""
+        if len(cl) >= 2 and name == "bash" and os.path.basename(cl[1]) == LAUNCHER_NAME:
+            launchers.append(int(d))
+        elif (name == "bwrap" or name.startswith("pasta")) and SANDBOX_INIT in cl:
+            orphans.append(int(d))
+    return launchers, orphans
+
+
+def stop_all():
+    """Ends every Claude sandbox of this user at once. Returns the number of
+    sandboxes found and of processes killed."""
+    launchers, orphans = sandbox_roots()
+    targets = set(orphans)
+    for root in launchers + orphans:
+        targets.update(descendants(root))
+    targets.discard(os.getpid())
+    killed = 0
+    for p in targets:
+        try:
+            os.kill(p, signal.SIGKILL)
+            killed += 1
+        except OSError:
+            pass
+    # The launchers themselves end with SIGTERM, which lets them tidy up. This
+    # also ends a second start that is waiting for the sandbox lock: it would
+    # otherwise set up a new sandbox as soon as the lock comes free.
+    for p in launchers:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    return len(launchers) or (1 if orphans else 0), killed
 
 
 def restart_helper(wait_pids, launcher, args, timeout=300):
@@ -639,6 +713,10 @@ class AudioBroker:
 
 SECRETS_NAME = "org.gentooplusplus.ClaudeSandbox.Secrets"
 SECRETS_MARK = "claude-desktop-sandbox"
+# How long an entry found to carry the mark stays accepted without asking the
+# keyring again. Short: keyrings reuse entry paths (KDE Wallet numbers its
+# entries anew whenever its service starts).
+SECRETS_ITEM_TTL = 30
 SECRETS_UPSTREAMS = ("org.freedesktop.secrets", "org.kde.secretservicecompat")
 SS = "org.freedesktop.Secret."
 SS_ROOT = "/org/freedesktop/secrets"
@@ -672,7 +750,7 @@ class SecretBroker:
         self.upstream = None
         self.provider = None
         self.reason = ""
-        self.items, self.sessions, self.prompts = set(), set(), set()
+        self.items, self.sessions, self.prompts = {}, set(), set()
         self.lock = threading.Lock()
 
     # -------------------------------------------------------------- setup ---
@@ -739,16 +817,26 @@ class SecretBroker:
         attrs[SECRETS_MARK] = "1"
         r = self._upstream_call(SS_ROOT, SS + "Service", "SearchItems", "a{ss}", (attrs,))
         unlocked, locked = r.body
-        with self.lock:
-            self.items.update(unlocked)
-            self.items.update(locked)
+        self._remember(*unlocked, *locked)
         return unlocked, locked
 
+    def _remember(self, *paths):
+        """Entries the keyring itself reported as carrying the mark."""
+        until = time.monotonic() + SECRETS_ITEM_TTL
+        with self.lock:
+            for k in [k for k, t in self.items.items() if t <= time.monotonic()]:
+                del self.items[k]
+            for path in paths:
+                self.items[path] = until
+
     def _allowed_item(self, path):
+        """True if the entry carries the mark. The keyring is the only source
+        for that: a marked search, an entry created through this bridge, or
+        the entry's attributes read here. Nothing the app sends counts."""
         if not SS_ITEM.match(path or ""):
             return False
         with self.lock:
-            if path in self.items:
+            if self.items.get(path, 0) > time.monotonic():
                 return True
         try:
             r = self._upstream_call(path, "org.freedesktop.DBus.Properties", "Get", "ss",
@@ -757,10 +845,16 @@ class SecretBroker:
         except Exception:
             return False
         if attrs.get(SECRETS_MARK) == "1":
-            with self.lock:
-                self.items.add(path)
+            self._remember(path)
             return True
         return False
+
+    def _upstream_owner(self):
+        """The keyring's connection name on the bus, as the bus reports it."""
+        try:
+            return self.bus.GetNameOwner(self.upstream)[0]
+        except Exception:
+            return None
 
     def _note_prompt(self, path):
         if path and path != "/":
@@ -834,8 +928,7 @@ class SecretBroker:
                 props[SS + "Item.Attributes"] = ("a{ss}", attrs)
                 out_sig, out = self._forward(path, iface, member, sig, (props, secret, replace))
                 if out[0] and out[0] != "/":
-                    with self.lock:
-                        self.items.add(out[0])
+                    self._remember(out[0])
                 self._note_prompt(out[1])
                 return out_sig, out
             raise Denied(f"{member} on collections is not allowed")
@@ -849,7 +942,7 @@ class SecretBroker:
                 out_sig, out = self._forward(path, iface, member, sig, body)
                 self._note_prompt(out[0])
                 with self.lock:
-                    self.items.discard(path)
+                    self.items.pop(path, None)
                 return out_sig, out
             raise Denied(f"{member} is not allowed")
 
@@ -906,16 +999,20 @@ class SecretBroker:
         while True:
             msg = self.signals.queue.get()
             path = msg.header.fields.get(self.HF.path)
+            # Only the keyring reports the end of a prompt. The app can address
+            # signals to this bridge as well; one of its own must not count.
+            # The bus fills in the sender, so it cannot be made up.
+            sender = msg.header.fields.get(self.HF.sender)
+            if not sender or sender != self._upstream_owner():
+                log.warning("keyring bridge: ignored a Prompt.Completed signal that did not come "
+                            "from the keyring (sender %s)", sender)
+                continue
             with self.lock:
                 if path not in self.prompts:
                     continue
                 self.prompts.discard(path)
-            dismissed, (vsig, value) = msg.body
-            if not dismissed and vsig in ("o", "ao"):
-                with self.lock:
-                    for o in ([value] if vsig == "o" else value):
-                        if SS_ITEM.match(o):
-                            self.items.add(o)
+            # Entries named in the signal are not taken over: an entry created
+            # through this bridge carries the mark and is recognized by it.
             self.router.send(self.j.new_signal(self.DBusAddress(path, interface=SS + "Prompt"),
                                                "Completed", "bv", msg.body))
 
@@ -1298,6 +1395,13 @@ class Core:
         if not quit_app(watch):
             raise RuntimeError("Claude's process was not found")
         log.info("restart requested")
+
+    def stop_now(self):
+        """Ends Claude and its sandbox without asking the app."""
+        watch = int(self.inst.get("WATCH_PID") or 0)
+        if not watch:
+            raise RuntimeError("stop is not available for this session")
+        log.warning("sandbox stopped at once (%d processes)", kill_sandbox(watch))
 
     # ------------------------------------------------- control socket ---
     def handle_cli(self, req):
@@ -1700,6 +1804,7 @@ def run_manager(args):
             m.addAction("About hardened mode", open_about)
             m.addSeparator()
             m.addAction("Restart Claude", self.confirm_restart)
+            m.addAction("Stop Claude now", self.confirm_stop)
             m.addSeparator()
             # What this icon is, for anyone who does not know it yet.
             who = m.addAction("Claude Desktop sandbox manager (hardened mode)")
@@ -1717,6 +1822,20 @@ def run_manager(args):
             box.exec()
             if box.clickedButton() is restart:
                 self.guarded(self.core.restart_all)
+
+        def confirm_stop(self):
+            box = QMessageBox(QMessageBox.Icon.Warning, TITLE,
+                              "Stop Claude now?",
+                              QMessageBox.StandardButton.Cancel)
+            box.setInformativeText("Claude and everything in its sandbox end at once. The app is not "
+                                   "asked, so work it has not saved is lost. Use this if Claude does "
+                                   "not react or does something you did not ask for.")
+            stop = box.addButton("Stop now", QMessageBox.ButtonRole.DestructiveRole)
+            # Unsaved work is lost: Enter must not stop Claude by accident.
+            box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is stop:
+                self.guarded(self.core.stop_now)
 
         def ask_program(self, allow):
             name, ok = QInputDialog.getText(None, TITLE,
@@ -2009,6 +2128,7 @@ def main():
     p.add_argument("--always", action="store_true")
     sub.add_parser("about", help="open the description of hardened mode")
     sub.add_parser("restart", help="restart Claude, its sandbox and this manager")
+    sub.add_parser("stop", help="end Claude and its sandbox at once, without asking the app")
     sub.add_parser("config", help="complete your configuration with all settings and open it")
     h = sub.add_parser("_restart", help=argparse.SUPPRESS)
     h.add_argument("--wait", type=int, action="append", required=True)
@@ -2023,6 +2143,14 @@ def main():
     if args.command == "_restart":
         setup_logging(to_journal=True)
         return restart_helper(args.wait, args.launcher, [a for a in args.args if a != "--"])
+    if args.command == "stop":
+        # Done here, not by the manager: it must work when the manager does not.
+        found, killed = stop_all()
+        if not found:
+            print("Claude (hardened) is not running.", file=sys.stderr)
+            return 3
+        print(f"Stopped Claude and its sandbox ({killed} processes).")
+        return 0
     if args.command == "config":
         ensure_user_conf()
         print(USER_CONF)

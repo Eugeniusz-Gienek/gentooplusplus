@@ -12,8 +12,9 @@
  *  - socket(): address families other than UNIX, INET, INET6 and NETLINK
  *    (AF_VSOCK only with --vsock, for Cowork); this covers AF_ALG, AF_PACKET,
  *    AF_BLUETOOTH and the rarely used protocol modules the kernel loads on
- *    demand. INET and INET6 only with TCP, UDP, ICMP and MPTCP (no SCTP,
- *    L2TP, UDP-Lite and similar modules). AF_NETLINK only for routing
+ *    demand. INET and INET6 only as stream or datagram sockets with TCP,
+ *    UDP, ICMP and MPTCP (no SCTP, DCCP, L2TP, UDP-Lite and similar modules,
+ *    and no raw sockets). AF_NETLINK only for routing
  *    information and device events, so nftables, xfrm and generic netlink
  *    are unreachable even from a user namespace created inside the sandbox
  *  - socketpair(): AF_UNIX only (it loads protocol modules as socket() does)
@@ -50,6 +51,7 @@
 #define AF_VSOCK 40
 #endif
 #define IPPROTO_MPTCP_ 262
+#define SOCK_TYPE_MASK_ 0xf
 #define NETLINK_ROUTE_ 0
 #define NETLINK_KOBJECT_UEVENT_ 15
 #define X32_SYSCALL_BIT 0x40000000U
@@ -91,6 +93,7 @@ static void load(uint32_t off) { add(BPF_LD | BPF_W | BPF_ABS, off, L_NEXT, L_NE
 static void ret(uint32_t value) { add(BPF_RET | BPF_K, value, L_NEXT, L_NEXT); }
 static void jeq(uint32_t k, int jt, int jf) { add(BPF_JMP | BPF_JEQ | BPF_K, k, jt, jf); }
 static void jge(uint32_t k, int jt, int jf) { add(BPF_JMP | BPF_JGE | BPF_K, k, jt, jf); }
+static void and_k(uint32_t k) { add(BPF_ALU | BPF_AND | BPF_K, k, L_NEXT, L_NEXT); }
 static void label(int l) { label_pos[l] = n_insns; }
 
 static int resolve(int at, int target)
@@ -105,8 +108,8 @@ static int resolve(int at, int target)
 	return off;
 }
 
-enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_SOCKET, L_INET, L_NETLINK,
-       L_SOCKETPAIR, L_IOCTL };
+enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_ESOCKTNOSUPPORT, L_SOCKET,
+       L_INET, L_INET_PROTO, L_NETLINK, L_SOCKETPAIR, L_IOCTL };
 
 int main(int argc, char **argv)
 {
@@ -162,8 +165,20 @@ int main(int argc, char **argv)
 		jeq(AF_VSOCK, L_ALLOW, L_NEXT);
 	jeq(AF_NETLINK, L_NETLINK, L_EAFNOSUPPORT);
 
-	/* INET/INET6 protocol: 0 (default), ICMP, TCP, UDP, ICMPv6, MPTCP. */
+	/*
+	 * INET/INET6 type: stream and datagram only (the flags SOCK_NONBLOCK and
+	 * SOCK_CLOEXEC are above the mask). With protocol 0 the type chooses the
+	 * protocol: SOCK_SEQPACKET would be SCTP and SOCK_DCCP would be DCCP,
+	 * both loaded on demand. Raw sockets are not needed either.
+	 */
 	label(L_INET);
+	load(OFF_ARG(1));
+	and_k(SOCK_TYPE_MASK_);
+	jeq(SOCK_STREAM, L_INET_PROTO, L_NEXT);
+	jeq(SOCK_DGRAM, L_INET_PROTO, L_ESOCKTNOSUPPORT);
+
+	/* INET/INET6 protocol: 0 (default), ICMP, TCP, UDP, ICMPv6, MPTCP. */
+	label(L_INET_PROTO);
 	load(OFF_ARG(2));
 	jeq(0, L_ALLOW, L_NEXT);
 	jeq(IPPROTO_ICMP, L_ALLOW, L_NEXT);
@@ -198,6 +213,8 @@ int main(int argc, char **argv)
 	ret(ERRNO(EAFNOSUPPORT));
 	label(L_EPROTONOSUPPORT);
 	ret(ERRNO(EPROTONOSUPPORT));
+	label(L_ESOCKTNOSUPPORT);
+	ret(ERRNO(ESOCKTNOSUPPORT));
 
 	for (int i = 0; i < n_insns; i++) {
 		struct sock_filter f = prog[i].f;

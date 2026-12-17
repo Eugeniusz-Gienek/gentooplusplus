@@ -323,7 +323,13 @@ The folders listed in <strong>CLAUDE_WORKSPACES</strong> appear at their
 real paths, writable or read-only. Default: <em>~/ClaudeWorkspace</em>,
 created on first start. Your whole home directory, a folder that
 contains the launcher configuration or state, and the sandbox home
-itself are refused as workspaces.
+itself are refused as workspaces. Workspaces below your home directory
+and the read-only parts of your home
+(<strong>CLAUDE_RO_HOME_PATHS</strong>) are mounted at their places
+inside the private home directory, which the app owns. If the launcher
+finds a link at such a place, it does not share that folder for this
+start and names it in a notification and in the log; remove the link in
+Claude’s home folder to share the folder again.
 </dd>
 <dt><strong>/usr, read-only</strong></dt>
 <dd>
@@ -375,8 +381,10 @@ with IPv4 internet access only.</p>
 <dt><strong>internet</strong> (default)</dt>
 <dd>
 Connections to the internet work. Blocked: this computer’s own services,
-on any of its addresses (including VPN, container and bridge addresses),
-private address ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+on any of the addresses it has when Claude starts (including VPN,
+container and bridge addresses; an address that appears later, such as a
+VPN connected afterwards, is blocked from the next start), private
+address ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
 100.64.0.0/10), link-local, multicast and reserved ranges, and every
 subnet this computer is directly connected to. Name resolution goes to
 169.254.1.53 inside the sandbox; pasta forwards these queries to the
@@ -385,8 +393,9 @@ first name server of this computer.
 <dt><strong>lan</strong></dt>
 <dd>
 As <strong>internet</strong>, but the local network is reachable. This
-computer’s own services stay blocked, on all of its addresses. Prompts
-and live grants belong to <strong>internet</strong> mode.
+computer’s own services stay blocked, on all of the addresses it has
+when Claude starts. Prompts and live grants belong to
+<strong>internet</strong> mode.
 </dd>
 <dt><strong>host</strong></dt>
 <dd>
@@ -431,10 +440,10 @@ something extra is allowed. Its menu shows the network mode, active
 grants with the time left (each can be revoked), recently blocked
 attempts, microphone controls and the program mode, followed by
 <strong>Open Claude’s home folder</strong>, <strong>Open my
-configuration</strong>, <strong>About hardened mode</strong> and
-<strong>Restart Claude</strong>. The last line of the menu names the
-icon: Claude Desktop sandbox manager. A left click opens the status
-window.
+configuration</strong>, <strong>About hardened mode</strong>,
+<strong>Restart Claude</strong> and <strong>Stop Claude now</strong>.
+The last line of the menu names the icon: Claude Desktop sandbox
+manager. A left click opens the status window.
 </dd>
 <dt><strong>Status window</strong></dt>
 <dd>
@@ -517,6 +526,22 @@ configuration again; use it after changing a setting. Permissions
 granted for the session end; <strong>Always</strong> permissions stay.
 If Claude is still working, the app may ask before it quits. Also
 available as <strong>claude-sandbox restart</strong>.
+</dd>
+<dt><strong>claude-sandbox stop</strong></dt>
+<dd>
+End Claude and its sandbox at once, without asking the app (see
+Restarting Claude). Works without the sandbox manager and also ends a
+sandbox whose launcher is gone.
+</dd>
+<dt><strong>Stop Claude now in the shield icon menu</strong></dt>
+<dd>
+Ends Claude and everything in its sandbox at once, from outside and
+without asking the app; work the app has not saved is lost.
+<strong>Quit</strong> and <strong>Restart Claude</strong> only ask the
+app to end, so use <strong>Stop Claude now</strong> if Claude does not
+react or does something you did not ask for. Also available as
+<strong>claude-sandbox stop</strong>, which works without the sandbox
+manager.
 </dd>
 </dl>
 <h1 id="keyring">Keyring</h1>
@@ -626,10 +651,13 @@ injection, clipboard managers and window lists there. The launcher
 therefore asks the compositor for a socket of the app’s own with a
 Wayland security context (wp_security_context_v1), which marks its
 clients as sandboxed; the compositor then withholds those interfaces.
-KWin and wlroots compositors support it. Where the compositor does not,
-the app starts on the compositor’s own socket with a notice
-(<strong>CLAUDE_WAYLAND_CONTEXT=auto</strong>); <strong>require</strong>
-refuses to start then, <strong>off</strong> never uses it.</p>
+KWin and wlroots compositors support it. Exception: KWin up to at least
+Plasma 6.7 still offers the clipboard manager interface
+(ext-data-control) to sandboxed clients, see Known limitations. Where
+the compositor does not, the app starts on the compositor’s own socket
+with a notice (<strong>CLAUDE_WAYLAND_CONTEXT=auto</strong>);
+<strong>require</strong> refuses to start then, <strong>off</strong>
+never uses it.</p>
 <p>On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX
 sockets outside the sandbox, such as the Xwayland socket, and signals to
 processes outside. On older kernels a warning is printed at every start;
@@ -659,16 +687,17 @@ starts (<strong>CLAUDE_SECCOMP</strong>). It refuses the kernel
 interfaces the app does not need, which are frequent targets of kernel
 exploits: network protocol families other than UNIX, IPv4, IPv6 and
 netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than
-TCP, UDP, ICMP and MPTCP; netlink other than routing information and
-device events, so firewall (nftables) and other netlink interfaces stay
-unreachable even from a user namespace created inside the sandbox; the
-kernel keyring; io_uring, bpf, perf events and userfaultfd; the new
-mount interface; reading the kernel log; inserting characters into a
-terminal (TIOCSTI, TIOCLINUX); and all 32-bit system calls. Namespaces
-stay available, because Chromium’s own sandbox and a nested bubblewrap
-use them. In hardened mode, chrome-sandbox is not installed set-user-ID:
-it cannot work under the filter’s no-new-privileges rule, and Chromium
-uses user namespaces instead.</p>
+TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6 socket types other than
+stream and datagram (no raw sockets); netlink other than routing
+information and device events, so firewall (nftables) and other netlink
+interfaces stay unreachable even from a user namespace created inside
+the sandbox; the kernel keyring; io_uring, bpf, perf events and
+userfaultfd; the new mount interface; reading the kernel log; inserting
+characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system
+calls. Namespaces stay available, because Chromium’s own sandbox and a
+nested bubblewrap use them. In hardened mode, chrome-sandbox is not
+installed set-user-ID: it cannot work under the filter’s
+no-new-privileges rule, and Chromium uses user namespaces instead.</p>
 <h1 id="devices-and-optional-access">Devices and optional access</h1>
 <dl>
 <dt><strong>Graphics</strong></dt>
@@ -999,6 +1028,13 @@ or git hooks, runs without the sandbox when you execute it yourself.
 Review it first.</li>
 <li>Desktop control features (computer use) are unavailable by
 design.</li>
+<li>Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the
+clipboard manager interface to sandboxed clients as well, so the app can
+read and change the clipboard at any time, not only while its window has
+focus. KWin’s development version withholds it. Until then, avoid
+copying secrets while Claude runs, or let your password manager clear
+the clipboard after a few seconds. wlroots compositors such as sway
+withhold it already.</li>
 <li>Hardware details under <em>/sys/devices</em>, such as device models
 and serial numbers of USB devices, remain readable for graphics
 support.</li>
@@ -1042,6 +1078,21 @@ at run time, the sandbox remains the actual protection.
 </dl>
 <h1 id="troubleshooting">Troubleshooting</h1>
 <dl>
+<dt><strong>“a Claude sandbox is running, but the app in it was not
+found”</strong></dt>
+<dd>
+For 30 seconds a launcher held the sandbox lock while no app process was
+visible: Claude is still starting, or its sandbox has not ended. A
+second full sandbox is not started beside it. Try again in a moment, or
+end the sandbox with <strong>claude-sandbox stop</strong>.
+</dd>
+<dt><strong>“not shared: …” or the notification “a shared folder was
+left out”</strong></dt>
+<dd>
+Claude’s home folder has a link where a workspace or a read-only part of
+your home is mounted. The message names the link; look at it and remove
+it (it was created inside the sandbox), then restart Claude.
+</dd>
 <dt><strong>“hardened mode needs a Wayland session”</strong></dt>
 <dd>
 Log in to a Wayland session, or rebuild with USE=-hardened.

@@ -201,14 +201,45 @@ wl_sock=${WAYLAND_DISPLAY:-}
 [[ -n ${wl_sock} && -S ${wl_sock} ]] \
 	|| die "no Wayland display found (WAYLAND_DISPLAY='${WAYLAND_DISPLAY:-}'). Hardened mode only runs in a Wayland session."
 
+# Per-session runtime directory: D-Bus proxy sockets, generated /etc files,
+# sockets for the manager and the shared /tmp that lets a second start reach
+# the running app. Only rt/tmp and single sockets are visible in the sandbox.
+rt="${XDG_RUNTIME_DIR}/claude-desktop-hardened"
+# Mode 0700 is meant for the listed directory only; parents keep the umask.
+# shellcheck disable=SC2174
+mkdir -p -m 0700 "${rt}"
+
+# One lock for the life of a sandbox: this launcher holds it until everything
+# it started has ended. Whether Claude runs is not read from process names
+# alone: the app chooses its own, so it could hide, and a second full sandbox
+# would be set up while the first still changes the home folder both share.
+# No other process may keep the lock open: helpers started in the background
+# and the sandbox close it.
+command -v flock >/dev/null || die "'flock' is missing"
+exec {lock_fd}>>"${rt}/lock"
+app_running() { pgrep -u "${EUID}" -f -- "^${APP_BIN} --ozone-platform=wayland" >/dev/null; }
+
 # A second start while Claude runs only hands its arguments (e.g. a claude://
 # link) to the running app: it needs no network, manager or audio of its own.
+# The other launcher may still be starting the app (the keyring bridge alone
+# may take 20 seconds), or it may be ending just now after the app quit. So
+# wait for either: the app appears (hand over), or the lock comes free (start
+# normally).
 handoff=0
-if pgrep -u "${EUID}" -f -- "^${APP_BIN} --ozone-platform=wayland" >/dev/null; then
-	[[ -n ${network_override} ]] \
-		&& die "Claude is already running. Quit it first to start it with --network=${network_override}."
-	handoff=1
-	network=none
+if ! flock -n "${lock_fd}"; then
+	locked=0
+	for _ in {1..150}; do
+		if flock -n "${lock_fd}"; then locked=1; break; fi
+		if app_running; then handoff=1; break; fi
+		sleep 0.2
+	done
+	(( locked || handoff )) \
+		|| die "a Claude sandbox is running, but the app in it was not found: it is still starting, or it has not ended. Try again in a moment, or end it with: claude-sandbox stop"
+	if (( handoff )); then
+		[[ -n ${network_override} ]] \
+			&& die "Claude is already running. Quit it first to start it with --network=${network_override}."
+		network=none
+	fi
 fi
 
 manager=0
@@ -239,10 +270,6 @@ if [[ -z ${session_bus} && -S ${XDG_RUNTIME_DIR}/bus ]]; then
 fi
 [[ -n ${session_bus} ]] || die "no D-Bus session bus found"
 
-# Per-session runtime directory: D-Bus proxy sockets, generated /etc files,
-# sockets for the manager and the shared /tmp that lets a second start reach
-# the running app. Only rt/tmp and single sockets are visible in the sandbox.
-rt="${XDG_RUNTIME_DIR}/claude-desktop-hardened"
 inst="${rt}/inst.$$"
 etc_dir="${rt}/etc.$$"
 # Mode 0700 is meant for the listed directories only; parents keep the umask.
@@ -256,7 +283,8 @@ conf_dir_real=$(realpath -m -- "$(dirname -- "${USER_CONF}")")
 state_real=$(realpath -- "${STATE_DIR}")
 sbhome_real=$(realpath -- "${CLAUDE_HOME_DIR}")
 
-SYNC_FDS=( )
+# Closed before the sandbox starts: the proxy pipes and the lock.
+SYNC_FDS=( "${lock_fd}" )
 SOCKETS=( )
 cleanup() {
 	rm -f -- "${SOCKETS[@]}"
@@ -278,6 +306,31 @@ check_shared_path() {
 	printf '%s' "${real}"
 }
 
+# Mount points inside Claude's home folder. The app owns that folder. A link
+# it left on the way to a mount point would make bubblewrap create the mount
+# point where the link leads: bubblewrap follows links there, and during its
+# setup that can be any place in your real home. Such a path is not mounted.
+# Only checked while no sandbox runs (the lock above): a running app could
+# swap a folder for a link after the check.
+skipped_mounts=( )
+plain_in_home() {	# <path as the sandbox sees it>
+	local dest=$1 cur=${CLAUDE_HOME_DIR} part parts
+	[[ ${dest} == "${HOME}"/* ]] || return 0
+	IFS=/ read -r -a parts <<<"${dest#"${HOME}/"}"
+	for part in "${parts[@]}"; do
+		[[ -z ${part} || ${part} == . ]] && continue
+		[[ ${part} == .. ]] && die "'..' in a shared path: ${dest}"
+		cur+="/${part}"
+		if [[ -L ${cur} ]]; then
+			msg "not shared: ${dest} (Claude's home folder has a link at ${cur}; remove the link to share it again)"
+			skipped_mounts+=( "${dest}" )
+			return 1
+		fi
+		[[ -e ${cur} ]] || break
+	done
+	return 0
+}
+
 # -------------------------------------------------------------- workspaces ---
 ws_args=( )
 ws_list=( )
@@ -290,6 +343,9 @@ for entry in "${CLAUDE_WORKSPACES[@]}"; do
 	fi
 	[[ -d ${path} ]] || { msg "workspace '${path}' does not exist, skipped"; continue; }
 	real=$(check_shared_path workspace "${path}") || exit 1
+	# A second start only hands over its arguments: it shares no folders.
+	(( handoff )) && continue
+	plain_in_home "${real}" || continue
 	if [[ ${mode} == ro ]]; then ws_args+=( --ro-bind "${real}" "${real}" ); ws_list+=( "${real} (read-only)" )
 	else ws_args+=( --bind "${real}" "${real}" ); ws_list+=( "${real}" ); fi
 done
@@ -297,6 +353,8 @@ for path in "${CLAUDE_EXTRA_RO_PATHS[@]}"; do
 	[[ ${path} == /* ]] || die "CLAUDE_EXTRA_RO_PATHS entry '${path}' is not an absolute path"
 	[[ -e ${path} ]] || { msg "extra path '${path}' does not exist, skipped"; continue; }
 	real=$(check_shared_path "extra path" "${path}") || exit 1
+	(( handoff )) && continue
+	plain_in_home "${real}" || continue
 	ws_args+=( --ro-bind "${real}" "${real}" )
 done
 
@@ -309,7 +367,7 @@ start_proxy() {
 	fifo="${rt}/sync.$$.${RANDOM}"
 	rm -f -- "${sock}" "${fifo}"
 	mkfifo -m 0600 "${fifo}"
-	xdg-dbus-proxy "${addr}" "${sock}" --filter "$@" --fd=3 3>"${fifo}" &
+	xdg-dbus-proxy "${addr}" "${sock}" --filter "$@" --fd=3 3>"${fifo}" {lock_fd}>&- &
 	exec {fd}<"${fifo}"
 	rm -f -- "${fifo}"
 	read -r -N 1 -t 10 -u "${fd}" _ || die "the D-Bus proxy did not start"
@@ -382,7 +440,7 @@ start_wayland_context() {
 	fifo="${rt}/sync.$$.${RANDOM}"
 	rm -f -- "${inst}/wayland" "${fifo}"
 	mkfifo -m 0600 "${fifo}"
-	"${LIBEXEC}/wayland-context" --fd=3 "${wl_sock}" "${inst}/wayland" com.anthropic.Claude "$$" 3>"${fifo}" &
+	"${LIBEXEC}/wayland-context" --fd=3 "${wl_sock}" "${inst}/wayland" com.anthropic.Claude "$$" 3>"${fifo}" {lock_fd}>&- &
 	exec {fd}<"${fifo}"
 	rm -f -- "${fifo}"
 	read -r -N 1 -t 10 -u "${fd}" status || status=
@@ -714,7 +772,9 @@ args+=(
 )
 [[ ${app_file} != "${APP_BIN}" ]] && args+=( --ro-bind "${app_file}" "${APP_BIN}" )
 for rel in "${CLAUDE_RO_HOME_PATHS[@]}"; do
-	[[ -e ${HOME}/${rel} ]] && args+=( --ro-bind "${HOME}/${rel}" "${HOME}/${rel}" )
+	(( handoff )) && break
+	[[ -e ${HOME}/${rel} ]] && plain_in_home "${HOME}/${rel}" \
+		&& args+=( --ro-bind "${HOME}/${rel}" "${HOME}/${rel}" )
 done
 args+=( "${ws_args[@]}" )
 
@@ -793,7 +853,7 @@ if (( manager )); then
 		echo "HOME_DIR=${CLAUDE_HOME_DIR}"
 		echo "FIRST_START=${first_start}"
 	} >"${inst}/instance.conf"
-	setsid claude-sandbox manager --instance "${inst}/instance.conf" </dev/null >/dev/null 2>&1 &
+	setsid claude-sandbox manager --instance "${inst}/instance.conf" </dev/null >/dev/null 2>&1 {lock_fd}>&- &
 	# The keyring bridge must be there before the app looks for a keyring.
 	if [[ ${CLAUDE_KEYRING} == own ]]; then
 		for _ in {1..200}; do [[ -e ${inst}/ready ]] && break; sleep 0.1; done
@@ -808,6 +868,10 @@ fi
 if [[ ${network_override} == lan || ${network_override} == host ]]; then
 	notify "Claude started with local network access" \
 		"Until you quit it, Claude can reach devices on your local network."
+fi
+if (( ${#skipped_mounts[@]} )); then
+	notify "Claude: a shared folder was left out" \
+		"Claude's home folder has a link where a shared folder belongs, so it was not shared this time: ${skipped_mounts[*]}. Details: ${STATE_DIR}/app.log or man claude-desktop."
 fi
 
 # Sign-in and other secrets: through the keyring bridge into your keyring, or

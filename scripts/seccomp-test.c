@@ -13,6 +13,7 @@
 #include <linux/filter.h>
 #include <linux/netlink.h>
 #include <linux/seccomp.h>
+#include <netinet/in.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -85,6 +86,14 @@ int main(int argc, char **argv)
 	probe_socket("AF_UNIX, SOCK_STREAM)", AF_UNIX, SOCK_STREAM, 0);
 	probe_socket("AF_INET, SOCK_STREAM)", AF_INET, SOCK_STREAM, 0);
 	probe_socket("AF_INET6, SOCK_DGRAM)", AF_INET6, SOCK_DGRAM, 0);
+	probe_socket("AF_INET, STREAM|NONBLOCK|CLOEXEC)", AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	probe_socket("AF_INET, SOCK_DGRAM, ICMP)", AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+	probe_socket("AF_INET, SOCK_STREAM, MPTCP)", AF_INET, SOCK_STREAM, 262);
+	probe_socket("AF_INET, SOCK_SEQPACKET, 0)", AF_INET, SOCK_SEQPACKET, 0);
+	probe_socket("AF_INET, SOCK_STREAM, SCTP)", AF_INET, SOCK_STREAM, 132);
+	probe_socket("AF_INET6, SOCK_DCCP, 0)", AF_INET6, 6, 0);
+	probe_socket("AF_INET, SOCK_RAW, UDP)", AF_INET, SOCK_RAW, IPPROTO_UDP);
+	probe_socket("AF_INET, SOCK_DGRAM, UDPLITE)", AF_INET, SOCK_DGRAM, 136);
 	probe_socket("AF_NETLINK, NETLINK_ROUTE)", AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
 	probe_socket("AF_NETLINK, KOBJECT_UEVENT)", AF_NETLINK, SOCK_RAW, NETLINK_KOBJECT_UEVENT);
 	probe_socket("AF_NETLINK, NETFILTER)", AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER);

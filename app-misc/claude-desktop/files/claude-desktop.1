@@ -113,6 +113,12 @@ Default: \f[I]\[ti]/ClaudeWorkspace\f[R], created on first start.
 Your whole home directory, a folder that contains the launcher
 configuration or state, and the sandbox home itself are refused as
 workspaces.
+Workspaces below your home directory and the read-only parts of your
+home (\f[B]CLAUDE_RO_HOME_PATHS\f[R]) are mounted at their places inside
+the private home directory, which the app owns.
+If the launcher finds a link at such a place, it does not share that
+folder for this start and names it in a notification and in the log;
+remove the link in Claude\[cq]s home folder to share the folder again.
 .TP
 \f[B]/usr, read-only\f[R]
 The app, its libraries and the tools Claude Code runs live in
@@ -163,17 +169,20 @@ with IPv4 internet access only.
 .TP
 \f[B]internet\f[R] (default)
 Connections to the internet work.
-Blocked: this computer\[cq]s own services, on any of its addresses
-(including VPN, container and bridge addresses), private address ranges
-(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), link-local,
-multicast and reserved ranges, and every subnet this computer is
-directly connected to.
+Blocked: this computer\[cq]s own services, on any of the addresses it
+has when Claude starts (including VPN, container and bridge addresses;
+an address that appears later, such as a VPN connected afterwards, is
+blocked from the next start), private address ranges (10.0.0.0/8,
+172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), link-local, multicast and
+reserved ranges, and every subnet this computer is directly connected
+to.
 Name resolution goes to 169.254.1.53 inside the sandbox; pasta forwards
 these queries to the first name server of this computer.
 .TP
 \f[B]lan\f[R]
 As \f[B]internet\f[R], but the local network is reachable.
-This computer\[cq]s own services stay blocked, on all of its addresses.
+This computer\[cq]s own services stay blocked, on all of the addresses
+it has when Claude starts.
 Prompts and live grants belong to \f[B]internet\f[R] mode.
 .TP
 \f[B]host\f[R]
@@ -220,8 +229,8 @@ something extra is allowed.
 Its menu shows the network mode, active grants with the time left (each
 can be revoked), recently blocked attempts, microphone controls and the
 program mode, followed by \f[B]Open Claude\[cq]s home folder\f[R],
-\f[B]Open my configuration\f[R], \f[B]About hardened mode\f[R] and
-\f[B]Restart Claude\f[R].
+\f[B]Open my configuration\f[R], \f[B]About hardened mode\f[R],
+\f[B]Restart Claude\f[R] and \f[B]Stop Claude now\f[R].
 The last line of the menu names the icon: Claude Desktop sandbox
 manager.
 A left click opens the status window.
@@ -304,6 +313,21 @@ Permissions granted for the session end; \f[B]Always\f[R] permissions
 stay.
 If Claude is still working, the app may ask before it quits.
 Also available as \f[B]claude-sandbox restart\f[R].
+.TP
+\f[B]claude-sandbox stop\f[R]
+End Claude and its sandbox at once, without asking the app (see
+Restarting Claude).
+Works without the sandbox manager and also ends a sandbox whose launcher
+is gone.
+.TP
+\f[B]Stop Claude now in the shield icon menu\f[R]
+Ends Claude and everything in its sandbox at once, from outside and
+without asking the app; work the app has not saved is lost.
+\f[B]Quit\f[R] and \f[B]Restart Claude\f[R] only ask the app to end, so
+use \f[B]Stop Claude now\f[R] if Claude does not react or does something
+you did not ask for.
+Also available as \f[B]claude-sandbox stop\f[R], which works without the
+sandbox manager.
 .SH KEYRING
 .PP
 The app keeps its sign-in and other secrets (such as SSH passwords and
@@ -425,6 +449,9 @@ own with a Wayland security context (wp_security_context_v1), which
 marks its clients as sandboxed; the compositor then withholds those
 interfaces.
 KWin and wlroots compositors support it.
+Exception: KWin up to at least Plasma 6.7 still offers the clipboard
+manager interface (ext-data-control) to sandboxed clients, see Known
+limitations.
 Where the compositor does not, the app starts on the compositor\[cq]s
 own socket with a notice (\f[B]CLAUDE_WAYLAND_CONTEXT=auto\f[R]);
 \f[B]require\f[R] refuses to start then, \f[B]off\f[R] never uses it.
@@ -466,13 +493,14 @@ bubblewrap applies a seccomp filter to the app and everything it starts
 It refuses the kernel interfaces the app does not need, which are
 frequent targets of kernel exploits: network protocol families other
 than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and
-IPv6 protocols other than TCP, UDP, ICMP and MPTCP; netlink other than
-routing information and device events, so firewall (nftables) and other
-netlink interfaces stay unreachable even from a user namespace created
-inside the sandbox; the kernel keyring; io_uring, bpf, perf events and
-userfaultfd; the new mount interface; reading the kernel log; inserting
-characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system
-calls.
+IPv6 protocols other than TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6
+socket types other than stream and datagram (no raw sockets); netlink
+other than routing information and device events, so firewall (nftables)
+and other netlink interfaces stay unreachable even from a user namespace
+created inside the sandbox; the kernel keyring; io_uring, bpf, perf
+events and userfaultfd; the new mount interface; reading the kernel log;
+inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all
+32-bit system calls.
 Namespaces stay available, because Chromium\[cq]s own sandbox and a
 nested bubblewrap use them.
 In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot
@@ -857,6 +885,15 @@ Review it first.
 .IP \[bu] 2
 Desktop control features (computer use) are unavailable by design.
 .IP \[bu] 2
+Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the
+clipboard manager interface to sandboxed clients as well, so the app can
+read and change the clipboard at any time, not only while its window has
+focus.
+KWin\[cq]s development version withholds it.
+Until then, avoid copying secrets while Claude runs, or let your
+password manager clear the clipboard after a few seconds.
+wlroots compositors such as sway withhold it already.
+.IP \[bu] 2
 Hardware details under \f[I]/sys/devices\f[R], such as device models and
 serial numbers of USB devices, remain readable for graphics support.
 .IP \[bu] 2
@@ -894,6 +931,19 @@ and checksums are verified.
 Because the interface is loaded from claude.ai at run time, the sandbox
 remains the actual protection.
 .SH TROUBLESHOOTING
+.TP
+\f[B]\[lq]a Claude sandbox is running, but the app in it was not found\[rq]\f[R]
+For 30 seconds a launcher held the sandbox lock while no app process was
+visible: Claude is still starting, or its sandbox has not ended.
+A second full sandbox is not started beside it.
+Try again in a moment, or end the sandbox with \f[B]claude-sandbox
+stop\f[R].
+.TP
+\f[B]\[lq]not shared: \&...\[rq] or the notification \[lq]a shared folder was left out\[rq]\f[R]
+Claude\[cq]s home folder has a link where a workspace or a read-only
+part of your home is mounted.
+The message names the link; look at it and remove it (it was created
+inside the sandbox), then restart Claude.
 .TP
 \f[B]\[lq]hardened mode needs a Wayland session\[rq]\f[R]
 Log in to a Wayland session, or rebuild with USE=-hardened.

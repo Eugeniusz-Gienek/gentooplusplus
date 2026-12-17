@@ -38,7 +38,7 @@ The app's executable checks the integrity of its own code archive and refuses to
 :   _~/.local/share/claude-desktop-hardened/home_ is mounted as the app's home directory. Sign-in, settings, MCP servers (_.config/Claude/claude_desktop_config.json_), Claude Code and Cowork data are stored there. Data of an earlier, unconfined installation in _~/.config/Claude_ is not used, so you sign in once more. The app's storage folder for artifacts and scheduled tasks (Settings, Desktop app, default _~/Claude_) is inside this home too, at _~/.local/share/claude-desktop-hardened/home/Claude_; to keep it in your real _~/Claude_, add "${HOME}/Claude" to **CLAUDE_WORKSPACES**. Links to local folders in the app do not open your file manager; use **Open Claude's home folder** in the shield icon menu.
 
 **Workspace folders**
-:   The folders listed in **CLAUDE_WORKSPACES** appear at their real paths, writable or read-only. Default: _~/ClaudeWorkspace_, created on first start. Your whole home directory, a folder that contains the launcher configuration or state, and the sandbox home itself are refused as workspaces.
+:   The folders listed in **CLAUDE_WORKSPACES** appear at their real paths, writable or read-only. Default: _~/ClaudeWorkspace_, created on first start. Your whole home directory, a folder that contains the launcher configuration or state, and the sandbox home itself are refused as workspaces. Workspaces below your home directory and the read-only parts of your home (**CLAUDE_RO_HOME_PATHS**) are mounted at their places inside the private home directory, which the app owns. If the launcher finds a link at such a place, it does not share that folder for this start and names it in a notification and in the log; remove the link in Claude's home folder to share the folder again.
 
 **/usr, read-only**
 :   The app, its libraries and the tools Claude Code runs live in _/usr_. Its content is installed by Portage and is the same as on every system with the same packages. _/usr/local_ and _/usr/src_ are hidden (**CLAUDE_HIDE_PATHS**).
@@ -60,10 +60,10 @@ The app's executable checks the integrity of its own code archive and refuses to
 By default the app has its own network namespace, provided by pasta, with IPv4 internet access only.
 
 **internet** (default)
-:   Connections to the internet work. Blocked: this computer's own services, on any of its addresses (including VPN, container and bridge addresses), private address ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), link-local, multicast and reserved ranges, and every subnet this computer is directly connected to. Name resolution goes to 169.254.1.53 inside the sandbox; pasta forwards these queries to the first name server of this computer.
+:   Connections to the internet work. Blocked: this computer's own services, on any of the addresses it has when Claude starts (including VPN, container and bridge addresses; an address that appears later, such as a VPN connected afterwards, is blocked from the next start), private address ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), link-local, multicast and reserved ranges, and every subnet this computer is directly connected to. Name resolution goes to 169.254.1.53 inside the sandbox; pasta forwards these queries to the first name server of this computer.
 
 **lan**
-:   As **internet**, but the local network is reachable. This computer's own services stay blocked, on all of its addresses. Prompts and live grants belong to **internet** mode.
+:   As **internet**, but the local network is reachable. This computer's own services stay blocked, on all of the addresses it has when Claude starts. Prompts and live grants belong to **internet** mode.
 
 **host**
 :   No network isolation: the app shares this computer's network, including localhost services. Use only when needed.
@@ -82,7 +82,7 @@ The firewall rules are loaded before the app starts, in a network namespace the 
 The sandbox manager (**claude-sandbox**) starts with the app, runs outside the sandbox and ends with the app. It changes the sandbox's permissions while Claude runs; nothing needs a restart.
 
 **Tray icon**
-:   A shield in the system tray: green with the defaults, yellow while something extra is allowed. Its menu shows the network mode, active grants with the time left (each can be revoked), recently blocked attempts, microphone controls and the program mode, followed by **Open Claude's home folder**, **Open my configuration**, **About hardened mode** and **Restart Claude**. The last line of the menu names the icon: Claude Desktop sandbox manager. A left click opens the status window.
+:   A shield in the system tray: green with the defaults, yellow while something extra is allowed. Its menu shows the network mode, active grants with the time left (each can be revoked), recently blocked attempts, microphone controls and the program mode, followed by **Open Claude's home folder**, **Open my configuration**, **About hardened mode**, **Restart Claude** and **Stop Claude now**. The last line of the menu names the icon: Claude Desktop sandbox manager. A left click opens the status window.
 
 **Status window**
 :   Everything Claude may access now, including which keyring it uses, active permissions with **Revoke** buttons, the microphone buttons, recently blocked attempts (double-click to allow one for an hour), **Allow a local server...** and **Restart Claude**. Also opened with **claude-sandbox show**, or from the Claude icon's right-click menu (**Sandbox permissions**).
@@ -111,6 +111,12 @@ The firewall grants are kernel set elements with timeouts, so a timed grant ends
 
 **Restart Claude in the shield icon menu**
 :   Restarts the app, its sandbox and the sandbox manager, and reads your configuration again; use it after changing a setting. Permissions granted for the session end; **Always** permissions stay. If Claude is still working, the app may ask before it quits. Also available as **claude-sandbox restart**.
+
+**claude-sandbox stop**
+:   End Claude and its sandbox at once, without asking the app (see Restarting Claude). Works without the sandbox manager and also ends a sandbox whose launcher is gone.
+
+**Stop Claude now in the shield icon menu**
+:   Ends Claude and everything in its sandbox at once, from outside and without asking the app; work the app has not saved is lost. **Quit** and **Restart Claude** only ask the app to end, so use **Stop Claude now** if Claude does not react or does something you did not ask for. Also available as **claude-sandbox stop**, which works without the sandbox manager.
 
 # Keyring
 
@@ -154,7 +160,7 @@ Under X11 every client can read the keyboard input and the screen content of eve
 
 Hardened profiles enable USE=hardened globally. On an X11 desktop with a hardened profile, add **app-misc/claude-desktop -hardened** to _/etc/portage/package.use_.
 
-On its own socket, the compositor trusts every client: KDE Plasma (KWin) and wlroots compositors such as sway offer screen capture, input injection, clipboard managers and window lists there. The launcher therefore asks the compositor for a socket of the app's own with a Wayland security context (wp_security_context_v1), which marks its clients as sandboxed; the compositor then withholds those interfaces. KWin and wlroots compositors support it. Where the compositor does not, the app starts on the compositor's own socket with a notice (**CLAUDE_WAYLAND_CONTEXT=auto**); **require** refuses to start then, **off** never uses it.
+On its own socket, the compositor trusts every client: KDE Plasma (KWin) and wlroots compositors such as sway offer screen capture, input injection, clipboard managers and window lists there. The launcher therefore asks the compositor for a socket of the app's own with a Wayland security context (wp_security_context_v1), which marks its clients as sandboxed; the compositor then withholds those interfaces. KWin and wlroots compositors support it. Exception: KWin up to at least Plasma 6.7 still offers the clipboard manager interface (ext-data-control) to sandboxed clients, see Known limitations. Where the compositor does not, the app starts on the compositor's own socket with a notice (**CLAUDE_WAYLAND_CONTEXT=auto**); **require** refuses to start then, **off** never uses it.
 
 On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX sockets outside the sandbox, such as the Xwayland socket, and signals to processes outside. On older kernels a warning is printed at every start; **CLAUDE_REQUIRE_LANDLOCK=1** turns it into an error.
 
@@ -170,7 +176,7 @@ The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be added to **C
 
 # System call filter
 
-bubblewrap applies a seccomp filter to the app and everything it starts (**CLAUDE_SECCOMP**). It refuses the kernel interfaces the app does not need, which are frequent targets of kernel exploits: network protocol families other than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than TCP, UDP, ICMP and MPTCP; netlink other than routing information and device events, so firewall (nftables) and other netlink interfaces stay unreachable even from a user namespace created inside the sandbox; the kernel keyring; io_uring, bpf, perf events and userfaultfd; the new mount interface; reading the kernel log; inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system calls. Namespaces stay available, because Chromium's own sandbox and a nested bubblewrap use them. In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot work under the filter's no-new-privileges rule, and Chromium uses user namespaces instead.
+bubblewrap applies a seccomp filter to the app and everything it starts (**CLAUDE_SECCOMP**). It refuses the kernel interfaces the app does not need, which are frequent targets of kernel exploits: network protocol families other than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6 socket types other than stream and datagram (no raw sockets); netlink other than routing information and device events, so firewall (nftables) and other netlink interfaces stay unreachable even from a user namespace created inside the sandbox; the kernel keyring; io_uring, bpf, perf events and userfaultfd; the new mount interface; reading the kernel log; inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system calls. Namespaces stay available, because Chromium's own sandbox and a nested bubblewrap use them. In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot work under the filter's no-new-privileges rule, and Chromium uses user namespaces instead.
 
 # Devices and optional access
 
@@ -289,6 +295,7 @@ All other arguments, such as claude:// links, are passed to the app.
 - The sandbox limits what the app can see, not what it does with it: anything inside the sandbox can be sent to the internet, including to Anthropic, which the app needs to work.
 - Anything the app writes into a workspace, such as scripts, Makefiles or git hooks, runs without the sandbox when you execute it yourself. Review it first.
 - Desktop control features (computer use) are unavailable by design.
+- Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the clipboard manager interface to sandboxed clients as well, so the app can read and change the clipboard at any time, not only while its window has focus. KWin's development version withholds it. Until then, avoid copying secrets while Claude runs, or let your password manager clear the clipboard after a few seconds. wlroots compositors such as sway withhold it already.
 - Hardware details under _/sys/devices_, such as device models and serial numbers of USB devices, remain readable for graphics support.
 - The About entry is in the menu of the Claude icon, not in the app's own Help menu, because the app's code is not modified.
 - The unconfined app can still be started deliberately as _/usr/lib/claude-desktop/claude-desktop.real_; every path the app itself uses or writes leads into the sandbox.
@@ -308,6 +315,12 @@ All other arguments, such as claude:// links, are passed to the app.
 :   Updates in this overlay are added only after Anthropic's signature and checksums are verified. Because the interface is loaded from claude.ai at run time, the sandbox remains the actual protection.
 
 # Troubleshooting
+
+**"a Claude sandbox is running, but the app in it was not found"**
+:   For 30 seconds a launcher held the sandbox lock while no app process was visible: Claude is still starting, or its sandbox has not ended. A second full sandbox is not started beside it. Try again in a moment, or end the sandbox with **claude-sandbox stop**.
+
+**"not shared: ..." or the notification "a shared folder was left out"**
+:   Claude's home folder has a link where a workspace or a read-only part of your home is mounted. The message names the link; look at it and remove it (it was created inside the sandbox), then restart Claude.
 
 **"hardened mode needs a Wayland session"**
 :   Log in to a Wayland session, or rebuild with USE=-hardened.
