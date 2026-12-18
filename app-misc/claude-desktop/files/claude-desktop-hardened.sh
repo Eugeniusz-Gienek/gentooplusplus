@@ -126,7 +126,7 @@ CLAUDE_SSH_AGENT=0
 CLAUDE_REQUIRE_LANDLOCK=0
 CLAUDE_SECCOMP=1
 CLAUDE_WAYLAND_CONTEXT=auto
-CLAUDE_NOTIFICATIONS=portal
+CLAUDE_NOTIFICATIONS=filtered
 CLAUDE_TRAY=1
 CLAUDE_NOTIFY_FIRST_START=1
 CLAUDE_PASS_ENV=( )
@@ -170,7 +170,13 @@ case "${network}" in
 esac
 case "${CLAUDE_MIC}" in ask|allow|deny) ;; *) die "CLAUDE_MIC must be ask, allow or deny" ;; esac
 case "${CLAUDE_KEYRING}" in own|basic) ;; *) die "CLAUDE_KEYRING must be own or basic" ;; esac
-case "${CLAUDE_NOTIFICATIONS}" in portal|direct|off) ;; *) die "CLAUDE_NOTIFICATIONS must be portal, direct or off" ;; esac
+case "${CLAUDE_NOTIFICATIONS}" in
+	filtered|portal|off) ;;
+	# The older name of the notification service path, which now always
+	# goes through the filter.
+	direct) CLAUDE_NOTIFICATIONS=filtered ;;
+	*) die "CLAUDE_NOTIFICATIONS must be filtered, portal or off" ;;
+esac
 # Host name inside the sandbox; the app shows it as this computer's name in
 # your Claude account. Empty: claude-sandbox- plus six random characters,
 # chosen once per user and computer, so computers can be told apart without
@@ -425,10 +431,10 @@ for p in "${CLAUDE_PORTALS[@]}"; do
 					"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop"
 				)
 			fi ;;
-		# CLAUDE_NOTIFICATIONS=off: no notifications by any path.
+		# Only with CLAUDE_NOTIFICATIONS=portal (see Notifications below).
 		Notification)
-			[[ ${CLAUDE_NOTIFICATIONS} == off ]] \
-				|| portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
+			[[ ${CLAUDE_NOTIFICATIONS} == portal ]] \
+				&& portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
 		*) portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
 	esac
 done
@@ -436,17 +442,20 @@ done
 # open every object of the process that owns the name, which is the desktop
 # shell itself (plasmashell, kded6, ksmserver, PowerDevil or gnome-shell).
 desktop_rules=( )
-# Notifications. The desktop's own notification service takes more from a
-# program than a text: paths of image files, which the desktop shell then
-# opens and decodes itself, the name and icon of any other program, a reply
-# field, and requests that concern other programs' notifications (close,
-# replace, do not disturb). The proxy cannot check arguments. So the app's
-# notifications go through the Notification portal (CLAUDE_PORTALS), which
-# passes on text, buttons and a checked icon under the app's own name:
-# libnotify, which Electron uses, takes the portal with NOTIFY_FORCE_PORTAL.
-# direct: the notification service itself, limited to its four standard
-# methods (no "do not disturb"); for desktops without a notification portal.
-if [[ ${CLAUDE_NOTIFICATIONS} == direct ]]; then
+# Notifications. The app calls the desktop's notification service itself
+# (its own code; Electron's libnotify only without it). That service takes
+# more from a program than a text: paths of image files, which the desktop
+# shell then opens and decodes itself, the name and icon of any other
+# program, markup, a reply field, and the ids of other programs'
+# notifications; its signals tell every listener about other programs'
+# notifications, including text typed into their reply fields. The proxy
+# cannot check arguments, so with CLAUDE_NOTIFICATIONS=filtered the proxy
+# allows the four standard methods (no "do not disturb") and dbus-filter, in
+# front of it, passes on plain text, buttons and urgency under Claude's own
+# name and icon, and only signals about the app's own notifications.
+# portal: the Notification portal only (libnotify with NOTIFY_FORCE_PORTAL);
+# the app's own notification code does not use it.
+if [[ ${CLAUDE_NOTIFICATIONS} == filtered ]]; then
 	for method in Notify CloseNotification GetCapabilities GetServerInformation; do
 		desktop_rules+=( "--call=org.freedesktop.Notifications=org.freedesktop.Notifications.${method}@/org/freedesktop/Notifications" )
 	done
@@ -488,6 +497,28 @@ start_proxy "${session_bus}" "${session_sock}" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop" \
 	"${desktop_rules[@]}" "${tray_rules[@]}"
+
+# The filter for notifications (see Notifications above) in front of the
+# proxy. Like the proxy, it writes one byte to --fd when it is ready and ends
+# when this launcher ends.
+start_dbus_filter() {
+	local upstream=$1 sock=$2 fifo fd status=
+	fifo="${rt}/sync.$$.${RANDOM}"
+	rm -f -- "${sock}" "${fifo}"
+	mkfifo -m 0600 "${fifo}"
+	"${LIBEXEC}/dbus-filter" --fd=3 "${upstream}" "${sock}" 3>"${fifo}" {lock_fd}>&- &
+	exec {fd}<"${fifo}"
+	rm -f -- "${fifo}"
+	read -r -N 1 -t 10 -u "${fd}" status || status=
+	[[ ${status} == y && -S ${sock} ]] || die "the D-Bus filter for notifications did not start"
+	SYNC_FDS+=( "${fd}" )
+	SOCKETS+=( "${sock}" )
+}
+app_bus_sock=${session_sock}
+if [[ ${CLAUDE_NOTIFICATIONS} == filtered ]]; then
+	app_bus_sock="${rt}/bus-filtered.$$"
+	start_dbus_filter "${session_sock}" "${app_bus_sock}"
+fi
 
 # ------------------------------------------------------------------ Wayland ---
 # On the compositor's own socket every client is trusted: KWin and wlroots
@@ -840,7 +871,7 @@ args+=(
 	--tmpfs /run
 	--perms 0700 --dir "${rundir}"
 	--ro-bind "${wl_app_sock}" "${rundir}/wayland-0"
-	--ro-bind "${session_sock}" "${rundir}/bus"
+	--ro-bind "${app_bus_sock}" "${rundir}/bus"
 	"${audio_args[@]}"
 	--tmpfs /var
 	--ro-bind "${STATE_DIR}/machine-id" /var/lib/dbus/machine-id
@@ -887,7 +918,10 @@ env_args=(
 	--setenv CLAUDE_SANDBOX_LINKS "$( (( manager )) && echo manager || echo portal )"
 	"${audio_env[@]}"
 )
-[[ ${CLAUDE_NOTIFICATIONS} == portal ]] && env_args+=( --setenv NOTIFY_FORCE_PORTAL 1 )
+case "${CLAUDE_NOTIFICATIONS}" in
+	portal) env_args+=( --setenv NOTIFY_FORCE_PORTAL 1 ) ;;
+	*) env_args+=( --setenv NOTIFY_IGNORE_PORTAL 1 ) ;;
+esac
 (( CLAUDE_SYSTEM_BUS )) && [[ -n ${system_sock:-} ]] \
 	&& env_args+=( --setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/dbus/system_bus_socket )
 if (( CLAUDE_SSH_AGENT )) && [[ -S ${SSH_AUTH_SOCK:-} ]]; then

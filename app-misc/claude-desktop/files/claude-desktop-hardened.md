@@ -167,11 +167,17 @@ On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX sockets outsi
 
 # D-Bus, keyring and portals
 
-The app reaches the session bus only through xdg-dbus-proxy. Allowed: the tray icon (**CLAUDE_TRAY**), screen saver inhibition and these desktop portals: Settings, OpenURI, Notification, Inhibit and GlobalShortcuts (**CLAUDE_PORTALS**). Each desktop service is limited to one interface on one object. A whole service name would not do: such names belong to the desktop shell itself (plasmashell, kded6, KWin or gnome-shell), whose other objects can run scripts.
+The app reaches the session bus only through xdg-dbus-proxy. Allowed: the tray icon (**CLAUDE_TRAY**), notifications through a filter (**CLAUDE_NOTIFICATIONS**, below), screen saver inhibition and these desktop portals: Settings, OpenURI, Inhibit and GlobalShortcuts, and Notification with **CLAUDE_NOTIFICATIONS=portal** (**CLAUDE_PORTALS**). Each desktop service is limited to one interface on one object. A whole service name would not do: such names belong to the desktop shell itself (plasmashell, kded6, KWin or gnome-shell), whose other objects can run scripts.
 
 Blocked: direct access to the Secret Service keyring and KWallet (the app uses the keyring bridge instead, see Keyring), the accessibility bus (it would let the app read the content of other windows), systemd, KLauncher, Flatpak and every other service. The system bus is off.
 
-Notifications go through the Notification portal (**CLAUDE_NOTIFICATIONS=portal**): it shows text, buttons and a checked icon under the name of the program that started Claude (normally its menu entry). The desktop's own notification service accepts more from a program: paths of image files, which the desktop shell then opens and decodes itself, the name and icon of any other program, a reply field, and requests that concern other programs' notifications (close, replace, do not disturb). The proxy cannot check such arguments, so that service is not reachable. Electron sends its notifications through libnotify, which uses the portal when NOTIFY_FORCE_PORTAL is set (libnotify 0.8 or newer); the launcher sets it. **CLAUDE_NOTIFICATIONS=direct** allows the notification service itself, without its do-not-disturb request, for desktops without a notification portal; **off** allows neither, and the Notification portal is left out as well. On KDE Plasma one path remains with the portal: the portal passes the text on unchanged, and Plasma reads markup in it, including image tags that name a local file, which the desktop shell then opens and decodes. The app can write such a file into a workspace or its home folder. Use **off** to exclude this.
+The app shows its notifications by calling the desktop's notification service itself. That service accepts more from a program than a text: paths of image files, which the desktop shell then opens and decodes itself, the name and icon of any other program, markup, a reply field, and the ids of other programs' notifications, to replace or close them. Its signals reach every program that listens, so a program also learns which buttons were pressed on other programs' notifications and what was typed into their reply fields. The proxy cannot check arguments, so a filter sits in front of it (**CLAUDE_NOTIFICATIONS=filtered**, the default):
+
+- The app's notifications appear under Claude's own name and icon, with plain text (markup is shown as text), at most 8 buttons, no reply field, and only urgency and sound hints. At most 30 a minute.
+- The app can replace and close only its own notifications, and it receives the service's signals only for them.
+- Of the service's methods, the app can call only the four standard ones (no do-not-disturb).
+
+**CLAUDE_NOTIFICATIONS=portal** allows the Notification portal instead (libnotify with NOTIFY_FORCE_PORTAL), which the app's own notification code does not use; **off** allows neither.
 
 A tray item may name a folder of icon files, which the desktop shell then reads. Claude's own tray icon does not use one (it sends the picture itself), so this matters only for an app that misbehaves. **CLAUDE_TRAY=0** leaves the app's own tray icon out; the sandbox manager's icon does not depend on it. Together with **CLAUDE_NOTIFICATIONS=off**, no path is left by which the desktop shell opens files the app names.
 
@@ -213,7 +219,7 @@ System defaults are in _/etc/claude-desktop/hardened.conf_; your settings are in
 | CLAUDE_LAN_ALLOW | ( ) | Local addresses or names allowed in internet mode: ADDRESS[/PREFIX][:PORT] or NAME[:PORT] |
 | CLAUDE_FORWARD_PORTS | ( ) | Sandbox ports reachable from this computer as 127.0.0.1:PORT |
 | CLAUDE_PORTALS | ( Settings OpenURI Notification Inhibit GlobalShortcuts ) | Desktop portals the app may use |
-| CLAUDE_NOTIFICATIONS | portal | Notifications: portal (through the Notification portal), direct (the desktop's notification service) or off |
+| CLAUDE_NOTIFICATIONS | filtered | Notifications: filtered (the desktop's notification service through a filter), portal (the Notification portal only) or off |
 | CLAUDE_TRAY | 1 | The app's own tray icon |
 | CLAUDE_ETC_ALLOW | (see the system file) | Entries of /etc that are visible |
 | CLAUDE_ETC_EXTRA | ( ) | Additional /etc entries |
@@ -307,7 +313,7 @@ All other arguments, such as claude:// links, are passed to the app.
 - Desktop control features (computer use) are unavailable by design.
 - Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the clipboard manager interface to sandboxed clients as well, so the app can read and change the clipboard at any time, not only while its window has focus. KWin's development version withholds it. Until then, avoid copying secrets while Claude runs, or let your password manager clear the clipboard after a few seconds. wlroots compositors such as sway withhold it already.
 - Hardware details under _/sys/devices_, such as the models of graphics cards, disks and input devices, remain readable for graphics support. USB devices are hidden.
-- Notification text on KDE Plasma: with the portal, an image tag in a notification's text still makes the desktop shell decode a file the app wrote, without a click (see D-Bus, keyring and portals). **CLAUDE_NOTIFICATIONS=off** avoids it.
+- Notification text on KDE Plasma with **CLAUDE_NOTIFICATIONS=portal**: the KDE portal passes the text on unchanged, and an image tag in it makes the desktop shell decode a file the app wrote, without a click (KDE bug 530537). The default, **filtered**, shows such text as text.
 - Kernel statistics: _/proc/stat_ stays readable, because many programs need it. Its interrupt line counts the interrupts of each device; with a built-in (PS/2) keyboard, one of these numbers typically moves with every key pressed. A program that watches it learns when keys are pressed, not which.
 - The About entry is in the menu of the Claude icon, not in the app's own Help menu, because the app's code is not modified.
 - The unconfined app can still be started deliberately as _/usr/lib/claude-desktop/claude-desktop.real_; every path the app itself uses or writes leads into the sandbox.
@@ -410,7 +416,7 @@ _/usr/bin/claude-sandbox_
 :   The sandbox manager (tray icon, prompts, audio broker, keyring bridge) and its command line.
 
 _/usr/libexec/claude-desktop/_
-:   Helpers: landlock-scope, sandbox-init (first process inside the sandbox; keeps it open while the app restarts itself), seccomp-filter (writes the system call filter), wayland-context (the app's own Wayland socket), netns-init (firewall rules and network agent), mount-helper (live program lists) and the xdg-open replacement used inside the sandbox.
+:   Helpers: landlock-scope, sandbox-init (first process inside the sandbox; keeps it open while the app restarts itself), seccomp-filter (writes the system call filter), wayland-context (the app's own Wayland socket), netns-init (firewall rules and network agent), mount-helper (live program lists), dbus-filter (the filter for notifications) and the xdg-open replacement used inside the sandbox.
 
 _/usr/share/claude-desktop/hardened.html_
 :   This description as a web page.

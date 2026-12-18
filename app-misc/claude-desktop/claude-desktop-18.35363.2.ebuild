@@ -13,9 +13,12 @@
 # USE=hardened replaces /usr/bin/claude-desktop with a bubblewrap launcher
 # (files/claude-desktop-hardened.sh): private home, workspace allowlist,
 # minimal /etc, own network namespace (pasta + nftables), Wayland only,
-# filtered D-Bus (one interface on one object per desktop service), Landlock
-# IPC scoping, a seccomp filter (files/claude-desktop-seccomp.c), a Wayland
-# security context (files/claude-desktop-wayland-context.c), program profiles. The sandbox manager
+# filtered D-Bus (one interface on one object per desktop service; the app's
+# notifications through files/claude-desktop-dbus-filter.py), Landlock IPC
+# scoping, a seccomp filter (files/claude-desktop-seccomp.c), a Wayland
+# security context (files/claude-desktop-wayland-context.c), program
+# profiles. xdg-dbus-proxy 0.1.6 or newer: the app's own D-Bus code (zbus)
+# sends its authentication pipelined, which older versions misread. The sandbox manager
 # (files/claude-sandbox.py, PyQt6 + jeepney) grants network, microphone and
 # program access while the app runs and bridges the app's own keyring
 # entries. The program file is renamed to claude-desktop.real and mounted at
@@ -102,7 +105,7 @@ RDEPEND="
 		net-firewall/nftables
 		net-misc/passt
 		sys-apps/bubblewrap
-		sys-apps/xdg-dbus-proxy
+		>=sys-apps/xdg-dbus-proxy-0.1.6
 		>=x11-libs/libnotify-0.8.3
 		${PYTHON_DEPS}
 		$(python_gen_cond_dep '
@@ -276,12 +279,13 @@ src_install() {
 		exeinto "/usr/libexec/${PN}"
 		doexe landlock-scope sandbox-init seccomp-filter wayland-context
 		newexe "${FILESDIR}/${PN}-xdg-open.sh" xdg-open
-		# Sandbox manager (tray, prompts, command line), network agent and the
-		# helper for live program lists.
+		# Sandbox manager (tray, prompts, command line), network agent, the
+		# helper for live program lists and the D-Bus filter for notifications.
 		python_newscript "${FILESDIR}/claude-sandbox.py" claude-sandbox
 		python_scriptinto "/usr/libexec/${PN}"
 		python_newscript "${FILESDIR}/${PN}-netns-init.py" netns-init
 		python_newscript "${FILESDIR}/${PN}-mount-helper.py" mount-helper
+		python_newscript "${FILESDIR}/${PN}-dbus-filter.py" dbus-filter
 		python_scriptinto /usr/bin
 		insinto "/etc/${PN}"
 		doins "${FILESDIR}/hardened.conf"
