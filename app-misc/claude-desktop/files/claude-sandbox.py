@@ -755,8 +755,10 @@ class AudioConnection:
         # broker deleted again, and the tags of its own delete requests.
         self.record_tags = set()
         self.dead_channels = set()
-        self.own_tags = set()
-        self.next_own_tag = 0xF0000000
+        # tag of a delete request -> its channel. The channel number is free
+        # again once the server answers (PipeWire reuses it for the next stream).
+        self.own_tags = {}
+        self.next_own_tag = 0
         # Both directions write to both sockets: whole packets only.
         self.client_lock = threading.Lock()
         self.server_lock = threading.Lock()
@@ -780,14 +782,16 @@ class AudioConnection:
             return False
         log.info("audio: recording from %s refused: the microphone permission covers "
                  "microphones only", f"the monitor source {source}" if source else "an unreadable reply")
-        if channel is not None:
-            self.dead_channels.add(channel)
-            own = self.next_own_tag
-            self.next_own_tag += 1
-            self.own_tags.add(own)
-            body = b"L" + struct.pack(">I", PA_CMD_DELETE_RECORD_STREAM) + b"L" + struct.pack(">I", own) + \
-                b"L" + struct.pack(">I", channel)
-            self.to_server(struct.pack(">IIIII", len(body), PA_CHANNEL_COMMAND, 0, 0, 0) + body)
+        if channel is None:
+            # The stream exists on the server, but its channel is unknown here.
+            raise ConnectionError("unreadable reply to a recording request")
+        self.dead_channels.add(channel)
+        own = 0xF0000000 | (self.next_own_tag & 0x0FFFFFFF)
+        self.next_own_tag += 1
+        self.own_tags[own] = channel
+        body = b"L" + struct.pack(">I", PA_CMD_DELETE_RECORD_STREAM) + b"L" + struct.pack(">I", own) + \
+            b"L" + struct.pack(">I", channel)
+        self.to_server(struct.pack(">IIIII", len(body), PA_CHANNEL_COMMAND, 0, 0, 0) + body)
         self.to_client(pa_error_packet(tag))
         return True
 
@@ -834,7 +838,8 @@ class AudioConnection:
                     cmd, tag = struct.unpack(">I", payload[1:5])[0], struct.unpack(">I", payload[6:10])[0]
                     # Answers to this broker's own requests.
                     if tag in self.own_tags and cmd in (PA_CMD_REPLY, PA_CMD_ERROR):
-                        self.own_tags.discard(tag)
+                        # Data of the deleted stream came before this answer.
+                        self.dead_channels.discard(self.own_tags.pop(tag))
                         continue
                     if cmd == PA_CMD_REPLY and tag in self.record_tags:
                         self.record_tags.discard(tag)
