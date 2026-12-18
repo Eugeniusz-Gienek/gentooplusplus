@@ -371,7 +371,11 @@ profiles, mail and other projects), other users’ files, <em>/opt</em>,
 <dd>
 The app has its own process list and cannot see or signal your other
 programs. From <em>/sys</em> it sees the device information graphics
-drivers need; network devices are hidden.
+drivers need; network and USB devices are hidden. In <em>/proc</em>, the
+interrupt counters of single devices (<em>interrupts</em>,
+<em>softirqs</em>) and the list of your kernel keys (<em>keys</em>,
+<em>key-users</em>) are empty, and <em>/proc/irq</em> is hidden: the
+counters would show when keys are pressed in other programs.
 </dd>
 </dl>
 <h1 id="network">Network</h1>
@@ -664,16 +668,43 @@ processes outside. On older kernels a warning is printed at every start;
 <strong>CLAUDE_REQUIRE_LANDLOCK=1</strong> turns it into an error.</p>
 <h1 id="d-bus-keyring-and-portals">D-Bus, keyring and portals</h1>
 <p>The app reaches the session bus only through xdg-dbus-proxy. Allowed:
-notifications, the tray icon, screen saver inhibition and these desktop
-portals: Settings, OpenURI, Notification, Inhibit and GlobalShortcuts
-(<strong>CLAUDE_PORTALS</strong>). Each desktop service is limited to
-one interface on one object. A whole service name would not do: such
-names belong to the desktop shell itself (plasmashell, kded6, KWin or
-gnome-shell), whose other objects can run scripts.</p>
+the tray icon (<strong>CLAUDE_TRAY</strong>), screen saver inhibition
+and these desktop portals: Settings, OpenURI, Notification, Inhibit and
+GlobalShortcuts (<strong>CLAUDE_PORTALS</strong>). Each desktop service
+is limited to one interface on one object. A whole service name would
+not do: such names belong to the desktop shell itself (plasmashell,
+kded6, KWin or gnome-shell), whose other objects can run scripts.</p>
 <p>Blocked: direct access to the Secret Service keyring and KWallet (the
 app uses the keyring bridge instead, see Keyring), the accessibility bus
 (it would let the app read the content of other windows), systemd,
 KLauncher, Flatpak and every other service. The system bus is off.</p>
+<p>Notifications go through the Notification portal
+(<strong>CLAUDE_NOTIFICATIONS=portal</strong>): it shows text, buttons
+and a checked icon under the name of the program that started Claude
+(normally its menu entry). The desktop’s own notification service
+accepts more from a program: paths of image files, which the desktop
+shell then opens and decodes itself, the name and icon of any other
+program, a reply field, and requests that concern other programs’
+notifications (close, replace, do not disturb). The proxy cannot check
+such arguments, so that service is not reachable. Electron sends its
+notifications through libnotify, which uses the portal when
+NOTIFY_FORCE_PORTAL is set (libnotify 0.8 or newer); the launcher sets
+it. <strong>CLAUDE_NOTIFICATIONS=direct</strong> allows the notification
+service itself, without its do-not-disturb request, for desktops without
+a notification portal; <strong>off</strong> allows neither, and the
+Notification portal is left out as well. On KDE Plasma one path remains
+with the portal: the portal passes the text on unchanged, and Plasma
+reads markup in it, including image tags that name a local file, which
+the desktop shell then opens and decodes. The app can write such a file
+into a workspace or its home folder. Use <strong>off</strong> to exclude
+this.</p>
+<p>A tray item may name a folder of icon files, which the desktop shell
+then reads. Claude’s own tray icon does not use one (it sends the
+picture itself), so this matters only for an app that misbehaves.
+<strong>CLAUDE_TRAY=0</strong> leaves the app’s own tray icon out; the
+sandbox manager’s icon does not depend on it. Together with
+<strong>CLAUDE_NOTIFICATIONS=off</strong>, no path is left by which the
+desktop shell opens files the app names.</p>
 <p>Links open in your normal browser through the OpenURI portal, which
 is limited to links. Local files are never opened outside the
 sandbox.</p>
@@ -688,16 +719,21 @@ interfaces the app does not need, which are frequent targets of kernel
 exploits: network protocol families other than UNIX, IPv4, IPv6 and
 netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than
 TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6 socket types other than
-stream and datagram (no raw sockets); netlink other than routing
-information and device events, so firewall (nftables) and other netlink
-interfaces stay unreachable even from a user namespace created inside
-the sandbox; the kernel keyring; io_uring, bpf, perf events and
-userfaultfd; the new mount interface; reading the kernel log; inserting
-characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system
-calls. Namespaces stay available, because Chromium’s own sandbox and a
-nested bubblewrap use them. In hardened mode, chrome-sandbox is not
-installed set-user-ID: it cannot work under the filter’s
-no-new-privileges rule, and Chromium uses user namespaces instead.</p>
+stream and datagram (no raw sockets); the socket options that lead to
+the legacy firewall tables (iptables, ip6tables, arptables, ebtables),
+IPVS, ipset and IPsec policies, which a user namespace created inside
+the sandbox would otherwise reach through an ordinary socket, and the
+options for kernel TLS (TCP_ULP) and UDP encapsulation; netlink other
+than routing information and device events, so firewall (nftables) and
+other netlink interfaces stay unreachable even from a user namespace
+created inside the sandbox; the kernel keyring; io_uring, bpf, perf
+events and userfaultfd; the new mount interface; reading the kernel log;
+inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all
+32-bit system calls. Namespaces stay available, because Chromium’s own
+sandbox and a nested bubblewrap use them. In hardened mode,
+chrome-sandbox is not installed set-user-ID: it cannot work under the
+filter’s no-new-privileges rule, and Chromium uses user namespaces
+instead.</p>
 <h1 id="devices-and-optional-access">Devices and optional access</h1>
 <dl>
 <dt><strong>Graphics</strong></dt>
@@ -785,6 +821,17 @@ ADDRESS[/PREFIX][:PORT] or NAME[:PORT]</td>
 <td>CLAUDE_PORTALS</td>
 <td>( Settings OpenURI Notification Inhibit GlobalShortcuts )</td>
 <td>Desktop portals the app may use</td>
+</tr>
+<tr class="even">
+<td>CLAUDE_NOTIFICATIONS</td>
+<td>portal</td>
+<td>Notifications: portal (through the Notification portal), direct (the
+desktop’s notification service) or off</td>
+</tr>
+<tr class="odd">
+<td>CLAUDE_TRAY</td>
+<td>1</td>
+<td>The app’s own tray icon</td>
 </tr>
 <tr class="even">
 <td>CLAUDE_ETC_ALLOW</td>
@@ -1011,9 +1058,14 @@ windows.</li>
 and GNOME have one); the tray icon needs a StatusNotifier host (KDE
 Plasma; on GNOME the AppIndicator extension). Without them, use
 <strong>claude-sandbox status</strong> and <strong>allow</strong>.</li>
-<li>The microphone grant covers recording through the sound server;
-screen sharing and the camera go through desktop portals, which are off
-unless added to <strong>CLAUDE_PORTALS</strong>.</li>
+<li>The microphone grant covers microphones: recording what the computer
+plays (a monitor source) or a single stream of another program is
+refused, also while the microphone is allowed. Screen sharing and the
+camera go through desktop portals, which are off unless added to
+<strong>CLAUDE_PORTALS</strong>.</li>
+<li>Sound goes through the sandbox manager’s audio broker. The app gets
+the list of audio devices; it does not get other programs’ streams,
+events about them, or this computer’s host name.</li>
 <li>Program lists limit the standard program directories only, see
 Programs.</li>
 <li>The keyring bridge needs a running Secret Service; the app may
@@ -1035,9 +1087,18 @@ focus. KWin’s development version withholds it. Until then, avoid
 copying secrets while Claude runs, or let your password manager clear
 the clipboard after a few seconds. wlroots compositors such as sway
 withhold it already.</li>
-<li>Hardware details under <em>/sys/devices</em>, such as device models
-and serial numbers of USB devices, remain readable for graphics
-support.</li>
+<li>Hardware details under <em>/sys/devices</em>, such as the models of
+graphics cards, disks and input devices, remain readable for graphics
+support. USB devices are hidden.</li>
+<li>Notification text on KDE Plasma: with the portal, an image tag in a
+notification’s text still makes the desktop shell decode a file the app
+wrote, without a click (see D-Bus, keyring and portals).
+<strong>CLAUDE_NOTIFICATIONS=off</strong> avoids it.</li>
+<li>Kernel statistics: <em>/proc/stat</em> stays readable, because many
+programs need it. Its interrupt line counts the interrupts of each
+device; with a built-in (PS/2) keyboard, one of these numbers typically
+moves with every key pressed. A program that watches it learns when keys
+are pressed, not which.</li>
 <li>The About entry is in the menu of the Claude icon, not in the app’s
 own Help menu, because the app’s code is not modified.</li>
 <li>The unconfined app can still be started deliberately as

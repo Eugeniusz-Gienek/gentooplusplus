@@ -45,6 +45,27 @@ static void probe_socket(const char *name, int family, int type, int proto)
 		close(fd);
 }
 
+/* A socket option on a fresh socket: the result shows whether the call reached
+ * the kernel code behind the option (any result but EPERM does). */
+static void probe_sockopt(const char *name, int type, int level, int optname, const void *val, socklen_t len, int set)
+{
+	int fd = socket(AF_INET, type, 0);
+	if (fd < 0) {
+		printf("  %-38s no socket\n", name);
+		return;
+	}
+	char buf[256] = { 0 };
+	socklen_t blen = sizeof(buf);
+	long r = set ? setsockopt(fd, level, optname, val, len) : getsockopt(fd, level, optname, buf, &blen);
+	if (r >= 0)
+		printf("  %-38s passed the filter (accepted)\n", name);
+	else if (errno == EPERM)
+		printf("  %-38s refused: EPERM\n", name);
+	else
+		printf("  %-38s passed the filter (%s)\n", name, strerrorname_np(errno));
+	close(fd);
+}
+
 /* int 0x80 from a 64-bit process uses the i386 system call table. */
 static long int80_getpid(void)
 {
@@ -94,6 +115,28 @@ int main(int argc, char **argv)
 	probe_socket("AF_INET6, SOCK_DCCP, 0)", AF_INET6, 6, 0);
 	probe_socket("AF_INET, SOCK_RAW, UDP)", AF_INET, SOCK_RAW, IPPROTO_UDP);
 	probe_socket("AF_INET, SOCK_DGRAM, UDPLITE)", AF_INET, SOCK_DGRAM, 136);
+
+	/* Socket options. Without capabilities the kernel itself answers EPERM
+	 * for the firewall tables: run this part as root of a user namespace
+	 * (unshare -Urn) to see the difference the filter makes. */
+	int one = 1;
+	char tables[128] = { 0 };
+	probe_sockopt("setsockopt TCP_NODELAY", SOCK_STREAM, IPPROTO_TCP, 1, &one, sizeof(one), 1);
+	probe_sockopt("setsockopt TCP_CONGESTION cubic", SOCK_STREAM, IPPROTO_TCP, 13, "cubic", 5, 1);
+	probe_sockopt("setsockopt IP_TOS", SOCK_DGRAM, IPPROTO_IP, 1, &one, sizeof(one), 1);
+	probe_sockopt("setsockopt IP_RECVERR", SOCK_DGRAM, IPPROTO_IP, 11, &one, sizeof(one), 1);
+	probe_sockopt("setsockopt IP_MTU_DISCOVER", SOCK_DGRAM, IPPROTO_IP, 10, &one, sizeof(one), 1);
+	probe_sockopt("setsockopt SO_REUSEADDR", SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one), 1);
+	probe_sockopt("getsockopt SO_ERROR", SOCK_STREAM, SOL_SOCKET, SO_ERROR, NULL, 0, 0);
+	probe_sockopt("setsockopt TCP_ULP tls", SOCK_STREAM, IPPROTO_TCP, 31, "tls", 4, 1);
+	probe_sockopt("setsockopt UDP_ENCAP", SOCK_DGRAM, IPPROTO_UDP, 100, &one, sizeof(one), 1);
+	probe_sockopt("setsockopt IP_XFRM_POLICY", SOCK_DGRAM, IPPROTO_IP, 17, tables, sizeof(tables), 1);
+	probe_sockopt("setsockopt IPT_SO_SET_REPLACE", SOCK_DGRAM, IPPROTO_IP, 64, tables, sizeof(tables), 1);
+	probe_sockopt("getsockopt IPT_SO_GET_INFO", SOCK_DGRAM, IPPROTO_IP, 64, NULL, 0, 0);
+	probe_sockopt("setsockopt ARPT_SO_SET_REPLACE", SOCK_DGRAM, IPPROTO_IP, 96, tables, sizeof(tables), 1);
+	probe_sockopt("setsockopt EBT_SO_SET_ENTRIES", SOCK_DGRAM, IPPROTO_IP, 128, tables, sizeof(tables), 1);
+	probe_sockopt("getsockopt SO_IP_SET", SOCK_DGRAM, IPPROTO_IP, 83, NULL, 0, 0);
+	probe_sockopt("setsockopt IP_VS_SO_SET_ADD", SOCK_DGRAM, IPPROTO_IP, 1154, tables, sizeof(tables), 1);
 	probe_socket("AF_NETLINK, NETLINK_ROUTE)", AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
 	probe_socket("AF_NETLINK, KOBJECT_UEVENT)", AF_NETLINK, SOCK_RAW, NETLINK_KOBJECT_UEVENT);
 	probe_socket("AF_NETLINK, NETFILTER)", AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER);

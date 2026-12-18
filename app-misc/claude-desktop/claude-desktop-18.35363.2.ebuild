@@ -103,6 +103,7 @@ RDEPEND="
 		net-misc/passt
 		sys-apps/bubblewrap
 		sys-apps/xdg-dbus-proxy
+		>=x11-libs/libnotify-0.8.3
 		${PYTHON_DEPS}
 		$(python_gen_cond_dep '
 			dev-python/jeepney[${PYTHON_USEDEP}]

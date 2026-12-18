@@ -53,7 +53,7 @@ The app's executable checks the integrity of its own code archive and refuses to
 :   The rest of your home directory (including SSH and GPG keys, browser profiles, mail and other projects), other users' files, _/opt_, _/var_ (apart from the font cache), _/srv_, _/mnt_, _/media_, _/root_ and _/run_.
 
 **/proc and /sys**
-:   The app has its own process list and cannot see or signal your other programs. From _/sys_ it sees the device information graphics drivers need; network devices are hidden.
+:   The app has its own process list and cannot see or signal your other programs. From _/sys_ it sees the device information graphics drivers need; network and USB devices are hidden. In _/proc_, the interrupt counters of single devices (_interrupts_, _softirqs_) and the list of your kernel keys (_keys_, _key-users_) are empty, and _/proc/irq_ is hidden: the counters would show when keys are pressed in other programs.
 
 # Network
 
@@ -166,9 +166,13 @@ On Linux 6.12 or newer, Landlock additionally blocks abstract UNIX sockets outsi
 
 # D-Bus, keyring and portals
 
-The app reaches the session bus only through xdg-dbus-proxy. Allowed: notifications, the tray icon, screen saver inhibition and these desktop portals: Settings, OpenURI, Notification, Inhibit and GlobalShortcuts (**CLAUDE_PORTALS**). Each desktop service is limited to one interface on one object. A whole service name would not do: such names belong to the desktop shell itself (plasmashell, kded6, KWin or gnome-shell), whose other objects can run scripts.
+The app reaches the session bus only through xdg-dbus-proxy. Allowed: the tray icon (**CLAUDE_TRAY**), screen saver inhibition and these desktop portals: Settings, OpenURI, Notification, Inhibit and GlobalShortcuts (**CLAUDE_PORTALS**). Each desktop service is limited to one interface on one object. A whole service name would not do: such names belong to the desktop shell itself (plasmashell, kded6, KWin or gnome-shell), whose other objects can run scripts.
 
 Blocked: direct access to the Secret Service keyring and KWallet (the app uses the keyring bridge instead, see Keyring), the accessibility bus (it would let the app read the content of other windows), systemd, KLauncher, Flatpak and every other service. The system bus is off.
+
+Notifications go through the Notification portal (**CLAUDE_NOTIFICATIONS=portal**): it shows text, buttons and a checked icon under the name of the program that started Claude (normally its menu entry). The desktop's own notification service accepts more from a program: paths of image files, which the desktop shell then opens and decodes itself, the name and icon of any other program, a reply field, and requests that concern other programs' notifications (close, replace, do not disturb). The proxy cannot check such arguments, so that service is not reachable. Electron sends its notifications through libnotify, which uses the portal when NOTIFY_FORCE_PORTAL is set (libnotify 0.8 or newer); the launcher sets it. **CLAUDE_NOTIFICATIONS=direct** allows the notification service itself, without its do-not-disturb request, for desktops without a notification portal; **off** allows neither, and the Notification portal is left out as well. On KDE Plasma one path remains with the portal: the portal passes the text on unchanged, and Plasma reads markup in it, including image tags that name a local file, which the desktop shell then opens and decodes. The app can write such a file into a workspace or its home folder. Use **off** to exclude this.
+
+A tray item may name a folder of icon files, which the desktop shell then reads. Claude's own tray icon does not use one (it sends the picture itself), so this matters only for an app that misbehaves. **CLAUDE_TRAY=0** leaves the app's own tray icon out; the sandbox manager's icon does not depend on it. Together with **CLAUDE_NOTIFICATIONS=off**, no path is left by which the desktop shell opens files the app names.
 
 Links open in your normal browser through the OpenURI portal, which is limited to links. Local files are never opened outside the sandbox.
 
@@ -176,7 +180,7 @@ The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be added to **C
 
 # System call filter
 
-bubblewrap applies a seccomp filter to the app and everything it starts (**CLAUDE_SECCOMP**). It refuses the kernel interfaces the app does not need, which are frequent targets of kernel exploits: network protocol families other than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6 socket types other than stream and datagram (no raw sockets); netlink other than routing information and device events, so firewall (nftables) and other netlink interfaces stay unreachable even from a user namespace created inside the sandbox; the kernel keyring; io_uring, bpf, perf events and userfaultfd; the new mount interface; reading the kernel log; inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system calls. Namespaces stay available, because Chromium's own sandbox and a nested bubblewrap use them. In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot work under the filter's no-new-privileges rule, and Chromium uses user namespaces instead.
+bubblewrap applies a seccomp filter to the app and everything it starts (**CLAUDE_SECCOMP**). It refuses the kernel interfaces the app does not need, which are frequent targets of kernel exploits: network protocol families other than UNIX, IPv4, IPv6 and netlink (VSOCK only with Cowork); IPv4 and IPv6 protocols other than TCP, UDP, ICMP and MPTCP, and IPv4 and IPv6 socket types other than stream and datagram (no raw sockets); the socket options that lead to the legacy firewall tables (iptables, ip6tables, arptables, ebtables), IPVS, ipset and IPsec policies, which a user namespace created inside the sandbox would otherwise reach through an ordinary socket, and the options for kernel TLS (TCP_ULP) and UDP encapsulation; netlink other than routing information and device events, so firewall (nftables) and other netlink interfaces stay unreachable even from a user namespace created inside the sandbox; the kernel keyring; io_uring, bpf, perf events and userfaultfd; the new mount interface; reading the kernel log; inserting characters into a terminal (TIOCSTI, TIOCLINUX); and all 32-bit system calls. Namespaces stay available, because Chromium's own sandbox and a nested bubblewrap use them. In hardened mode, chrome-sandbox is not installed set-user-ID: it cannot work under the filter's no-new-privileges rule, and Chromium uses user namespaces instead.
 
 # Devices and optional access
 
@@ -206,6 +210,8 @@ System defaults are in _/etc/claude-desktop/hardened.conf_; your settings are in
 | CLAUDE_LAN_ALLOW | ( ) | Local addresses or names allowed in internet mode: ADDRESS[/PREFIX][:PORT] or NAME[:PORT] |
 | CLAUDE_FORWARD_PORTS | ( ) | Sandbox ports reachable from this computer as 127.0.0.1:PORT |
 | CLAUDE_PORTALS | ( Settings OpenURI Notification Inhibit GlobalShortcuts ) | Desktop portals the app may use |
+| CLAUDE_NOTIFICATIONS | portal | Notifications: portal (through the Notification portal), direct (the desktop's notification service) or off |
+| CLAUDE_TRAY | 1 | The app's own tray icon |
 | CLAUDE_ETC_ALLOW | (see the system file) | Entries of /etc that are visible |
 | CLAUDE_ETC_EXTRA | ( ) | Additional /etc entries |
 | CLAUDE_HOSTNAME | claude-sandbox-XXXXXX | Host name inside the sandbox; the computer's name in your Claude account |
@@ -288,7 +294,8 @@ All other arguments, such as claude:// links, are passed to the app.
 - File dialogs and drag and drop only reach the workspace folders.
 - Permission prompts offer only **Review...** and **Deny**; access is granted in the sandbox manager's own windows.
 - Prompts need a notification server with action buttons (KDE Plasma and GNOME have one); the tray icon needs a StatusNotifier host (KDE Plasma; on GNOME the AppIndicator extension). Without them, use **claude-sandbox status** and **allow**.
-- The microphone grant covers recording through the sound server; screen sharing and the camera go through desktop portals, which are off unless added to **CLAUDE_PORTALS**.
+- The microphone grant covers microphones: recording what the computer plays (a monitor source) or a single stream of another program is refused, also while the microphone is allowed. Screen sharing and the camera go through desktop portals, which are off unless added to **CLAUDE_PORTALS**.
+- Sound goes through the sandbox manager's audio broker. The app gets the list of audio devices; it does not get other programs' streams, events about them, or this computer's host name.
 - Program lists limit the standard program directories only, see Programs.
 - The keyring bridge needs a running Secret Service; the app may trigger the unlock prompt of your keyring.
 - Files in Claude's home folder were written by the app. Treat them like downloads when you open the folder from the shield icon menu.
@@ -296,7 +303,9 @@ All other arguments, such as claude:// links, are passed to the app.
 - Anything the app writes into a workspace, such as scripts, Makefiles or git hooks, runs without the sandbox when you execute it yourself. Review it first.
 - Desktop control features (computer use) are unavailable by design.
 - Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the clipboard manager interface to sandboxed clients as well, so the app can read and change the clipboard at any time, not only while its window has focus. KWin's development version withholds it. Until then, avoid copying secrets while Claude runs, or let your password manager clear the clipboard after a few seconds. wlroots compositors such as sway withhold it already.
-- Hardware details under _/sys/devices_, such as device models and serial numbers of USB devices, remain readable for graphics support.
+- Hardware details under _/sys/devices_, such as the models of graphics cards, disks and input devices, remain readable for graphics support. USB devices are hidden.
+- Notification text on KDE Plasma: with the portal, an image tag in a notification's text still makes the desktop shell decode a file the app wrote, without a click (see D-Bus, keyring and portals). **CLAUDE_NOTIFICATIONS=off** avoids it.
+- Kernel statistics: _/proc/stat_ stays readable, because many programs need it. Its interrupt line counts the interrupts of each device; with a built-in (PS/2) keyboard, one of these numbers typically moves with every key pressed. A program that watches it learns when keys are pressed, not which.
 - The About entry is in the menu of the Claude icon, not in the app's own Help menu, because the app's code is not modified.
 - The unconfined app can still be started deliberately as _/usr/lib/claude-desktop/claude-desktop.real_; every path the app itself uses or writes leads into the sandbox.
 

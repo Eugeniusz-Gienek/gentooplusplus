@@ -562,6 +562,172 @@ PA_BLOCKED = {
 }
 
 
+# The highest command number of the protocol (SEND_OBJECT_MESSAGE). Anything
+# above is newer than this list and refused.
+PA_CMD_MAX = 104
+PA_CMD_REPLY = 2
+PA_CMD_DELETE_RECORD_STREAM = 6
+PA_CMD_GET_SERVER_INFO = 20
+PA_CMD_SUBSCRIBE = 35
+# Commands whose content is read here: they create streams or carry properties.
+PA_INSPECTED = {3, 5, 9, 35, 80, 81, 82}
+PA_INVALID = 0xFFFFFFFF
+# Events about devices and the sound server. Not: streams, clients and
+# modules, which tell when other programs play or record.
+PA_SUBSCRIBE_ALLOWED = 0x0001 | 0x0002 | 0x0080 | 0x0200
+PA_FRAME_MAX = 16 * 1024 * 1024
+PA_MAX_CONNECTIONS = 32
+# Properties a client may set: a description of itself and of what it plays.
+# Everything else is dropped. With PipeWire, a stream's properties are the
+# properties of its node: they choose what a recording stream is connected to
+# (target.object, stream.capture.sink) and can declare the stream a device
+# (media.class). PulseAudio loads filter modules on request (filter.want) and
+# pauses other programs' streams for some roles (media.role).
+PA_PROP_KEEP = re.compile(
+    r"^(application\.(name|id|version|icon_name|language|process\.(id|binary|user|host|machine_id|session_id))"
+    r"|media\.(name|title|artist|language|icon_name|software|filename)"
+    r"|window\.[A-Za-z0-9_.]{1,40}|event\.[A-Za-z0-9_.]{1,40})$")
+
+
+class PaFormat(Exception):
+    """A packet that is not built as the protocol says."""
+
+
+_PA_FIXED = {b"L": 4, b"V": 4, b"B": 1, b"R": 8, b"r": 8, b"U": 8, b"T": 8, b"a": 6,
+             b"1": 0, b"0": 0, b"N": 0}
+
+
+def _pa_proplist(buf, pos):
+    """A property list that starts at pos, after its 'P': the entries as
+    (key, raw bytes of the entry), and the position after the list."""
+    entries, n = [], len(buf)
+    while True:
+        if pos >= n:
+            raise PaFormat("property list")
+        if buf[pos:pos + 1] == b"N":
+            return entries, pos + 1
+        start = pos
+        end = buf.find(b"\0", pos + 1)
+        if buf[pos:pos + 1] != b"t" or end < 0:
+            raise PaFormat("property key")
+        key = buf[pos + 1:end].decode("utf-8", "replace")
+        pos = end + 1
+        # length as a number, then the value as bytes with the same length
+        if buf[pos:pos + 1] != b"L" or buf[pos + 5:pos + 6] != b"x" or pos + 10 > n:
+            raise PaFormat("property value")
+        length = struct.unpack(">I", buf[pos + 1:pos + 5])[0]
+        if struct.unpack(">I", buf[pos + 6:pos + 10])[0] != length or pos + 10 + length > n:
+            raise PaFormat("property value")
+        pos += 10 + length
+        entries.append((key, buf[start:pos]))
+
+
+def pa_split(buf):
+    """The elements of a packet as (tag, raw bytes, value). The value is the
+    number for 'L', the text for 't', the entries for a property list 'P',
+    and None otherwise."""
+    out, pos, n = [], 0, len(buf)
+    while pos < n:
+        start, tag, value = pos, buf[pos:pos + 1], None
+        pos += 1
+        if tag in _PA_FIXED:
+            if tag == b"L" and pos + 4 <= n:
+                value = struct.unpack(">I", buf[pos:pos + 4])[0]
+            pos += _PA_FIXED[tag]
+        elif tag == b"t":
+            end = buf.find(b"\0", pos)
+            if end < 0:
+                raise PaFormat("string")
+            value = buf[pos:end].decode("utf-8", "replace")
+            pos = end + 1
+        elif tag == b"x":
+            if pos + 4 > n:
+                raise PaFormat("bytes")
+            pos += 4 + struct.unpack(">I", buf[pos:pos + 4])[0]
+        elif tag in (b"m", b"v"):
+            if pos >= n:
+                raise PaFormat("channels")
+            pos += 1 + buf[pos] * (1 if tag == b"m" else 4)
+        elif tag == b"P":
+            value, pos = _pa_proplist(buf, pos)
+        elif tag == b"f":
+            # a format: its encoding ('B') and a property list of its own
+            if buf[pos:pos + 1] != b"B" or buf[pos + 2:pos + 3] != b"P":
+                raise PaFormat("format")
+            _, pos = _pa_proplist(buf, pos + 3)
+        else:
+            raise PaFormat(f"unknown element {tag!r}")
+        if pos > n:
+            raise PaFormat("truncated")
+        out.append((tag, buf[start:pos], value))
+    return out
+
+
+def pa_filter_props(elements):
+    """The packet again, with its property lists reduced to PA_PROP_KEEP."""
+    out = []
+    for tag, raw, value in elements:
+        if tag == b"P":
+            raw = b"P" + b"".join(r for key, r in value if PA_PROP_KEEP.match(key)) + b"N"
+        out.append(raw)
+    return b"".join(out)
+
+
+def pa_record_target(elements):
+    """What a recording stream asks to be connected to, or None for a
+    microphone or the sound server's own choice. The microphone permission
+    covers microphones: not what the computer plays (a monitor source), not a
+    source chosen by number, and not a single stream of another program."""
+    i = next((k for k, e in enumerate(elements) if e[0] == b"a"), None)
+    if i is None or i > 3 or len(elements) < i + 4 or elements[i + 1][0] != b"m":
+        return "an unreadable request"
+    index, name = elements[i + 2], elements[i + 3]
+    if index[0] != b"L" or index[2] != PA_INVALID:
+        return "a source chosen by number"
+    # The sound server reads a name made of digits as a number.
+    if name[0] == b"t" and name[2].strip().isdigit():
+        return "a source chosen by number"
+    if name[0] == b"t" and (name[2].endswith(".monitor") or name[2] == "@DEFAULT_MONITOR@"):
+        return f"the monitor source {name[2]}"
+    if name[0] not in (b"t", b"N"):
+        return "an unreadable request"
+    for k, e in enumerate(elements):
+        if e[0] == b"P":
+            # the number after the property list: a stream of another program
+            if k + 1 < len(elements) and (elements[k + 1][0] != b"L" or elements[k + 1][2] != PA_INVALID):
+                return "a stream of another program"
+            break
+    return None
+
+
+def pa_record_reply_source(payload):
+    """The channel and the source name in the sound server's reply to
+    CREATE_RECORD_STREAM: channel, stream index, buffer sizes, sample spec,
+    channel map, source index, source name, ... (None, None) if unreadable."""
+    try:
+        e = pa_split(payload)
+    except (PaFormat, struct.error, IndexError):
+        return None, None
+    if len(e) < 3 or e[2][0] != b"L":
+        return None, None
+    name = next((x[2] for x in e[3:] if x[0] == b"t"), None)
+    return e[2][2], name
+
+
+def pa_set_host_name(payload, host):
+    """A GET_SERVER_INFO reply with the sandbox's host name in place of this
+    computer's: the reply holds package name, version, user name, host name."""
+    try:
+        e = pa_split(payload)
+    except (PaFormat, struct.error, IndexError):
+        return payload
+    if len(e) < 6 or any(x[0] != b"t" for x in e[2:6]):
+        return payload
+    raw = [x[1] for x in e]
+    raw[5] = b"t" + host.encode() + b"\0"
+    return b"".join(raw)
+
+
 def pa_error_packet(tag):
     payload = b"L" + struct.pack(">I", PA_CMD_ERROR) + b"L" + struct.pack(">I", tag) + \
         b"L" + struct.pack(">I", PA_ERR_ACCESS)
@@ -584,6 +750,46 @@ class AudioConnection:
         self.server = None
         self.recording = False
         self.closed = False
+        self.info_tags = set()
+        # Recording streams the sound server has yet to confirm, streams this
+        # broker deleted again, and the tags of its own delete requests.
+        self.record_tags = set()
+        self.dead_channels = set()
+        self.own_tags = set()
+        self.next_own_tag = 0xF0000000
+        # Both directions write to both sockets: whole packets only.
+        self.client_lock = threading.Lock()
+        self.server_lock = threading.Lock()
+
+    def to_client(self, data):
+        with self.client_lock:
+            self.client.sendall(data)
+
+    def to_server(self, data):
+        with self.server_lock:
+            self.server.sendall(data)
+
+    def refuse_record_reply(self, tag, payload):
+        """The reply to CREATE_RECORD_STREAM names the source the stream is
+        connected to. A monitor source (what the computer plays) is refused
+        even when the request did not name it: the default source is a monitor
+        where no microphone is present, and names can be numbers. Returns True
+        if the stream was deleted again and the app got an error."""
+        channel, source = pa_record_reply_source(payload)
+        if source is not None and not source.endswith(".monitor"):
+            return False
+        log.info("audio: recording from %s refused: the microphone permission covers "
+                 "microphones only", f"the monitor source {source}" if source else "an unreadable reply")
+        if channel is not None:
+            self.dead_channels.add(channel)
+            own = self.next_own_tag
+            self.next_own_tag += 1
+            self.own_tags.add(own)
+            body = b"L" + struct.pack(">I", PA_CMD_DELETE_RECORD_STREAM) + b"L" + struct.pack(">I", own) + \
+                b"L" + struct.pack(">I", channel)
+            self.to_server(struct.pack(">IIIII", len(body), PA_CHANNEL_COMMAND, 0, 0, 0) + body)
+        self.to_client(pa_error_packet(tag))
+        return True
 
     def close(self):
         self.closed = True
@@ -615,11 +821,34 @@ class AudioConnection:
     def server_to_client(self):
         try:
             while True:
-                chunk = self.server.recv(65536)
-                if not chunk:
-                    break
-                self.client.sendall(chunk)
-        except OSError:
+                desc = recv_exact(self.server, 20)
+                length, channel = struct.unpack(">II", desc[:8])
+                if length > PA_FRAME_MAX:
+                    raise ConnectionError("oversized packet")
+                payload = recv_exact(self.server, length)
+                # Data of a recording stream this broker deleted again.
+                if channel != PA_CHANNEL_COMMAND and channel in self.dead_channels:
+                    continue
+                if channel == PA_CHANNEL_COMMAND and len(payload) >= 10 \
+                        and payload[0:1] == b"L" and payload[5:6] == b"L":
+                    cmd, tag = struct.unpack(">I", payload[1:5])[0], struct.unpack(">I", payload[6:10])[0]
+                    # Answers to this broker's own requests.
+                    if tag in self.own_tags and cmd in (PA_CMD_REPLY, PA_CMD_ERROR):
+                        self.own_tags.discard(tag)
+                        continue
+                    if cmd == PA_CMD_REPLY and tag in self.record_tags:
+                        self.record_tags.discard(tag)
+                        if self.refuse_record_reply(tag, payload):
+                            continue
+                    elif cmd == PA_CMD_ERROR:
+                        self.record_tags.discard(tag)
+                    # The reply to GET_SERVER_INFO names this computer.
+                    if cmd == PA_CMD_REPLY and tag in self.info_tags:
+                        self.info_tags.discard(tag)
+                        payload = pa_set_host_name(payload, self.broker.host_name)
+                        desc = struct.pack(">I", len(payload)) + desc[4:]
+                self.to_client(desc + payload)
+        except (OSError, ConnectionError):
             pass
         finally:
             self.close()
@@ -628,7 +857,7 @@ class AudioConnection:
         while not self.closed:
             desc = recv_exact(self.client, 20)
             length, channel = struct.unpack(">II", desc[:8])
-            if length > 64 * 1024 * 1024:
+            if length > PA_FRAME_MAX:
                 raise ConnectionError("oversized packet")
             if struct.unpack(">I", desc[16:20])[0] & PA_FLAG_SHM_MASK:
                 raise ConnectionError("shared memory packet")
@@ -636,18 +865,48 @@ class AudioConnection:
             if channel == PA_CHANNEL_COMMAND and len(payload) >= 10 and payload[0:1] == b"L" \
                     and payload[5:6] == b"L":
                 cmd, tag = struct.unpack(">I", payload[1:5])[0], struct.unpack(">I", payload[6:10])[0]
-                if cmd in PA_BLOCKED:
-                    self.client.sendall(pa_error_packet(tag))
+                if cmd in PA_BLOCKED or cmd > PA_CMD_MAX:
+                    self.to_client(pa_error_packet(tag))
                     continue
                 if cmd == PA_CMD_CREATE_PLAYBACK_STREAM and not self.broker.speakers:
-                    self.client.sendall(pa_error_packet(tag))
+                    self.to_client(pa_error_packet(tag))
                     continue
+                if cmd in PA_INSPECTED:
+                    try:
+                        elements = pa_split(payload)
+                        target = pa_record_target(elements) if cmd == PA_CMD_CREATE_RECORD_STREAM else None
+                        if cmd == PA_CMD_SUBSCRIBE:
+                            if len(elements) < 3 or elements[2][0] != b"L":
+                                raise PaFormat("subscription")
+                            mask = struct.pack(">I", elements[2][2] & PA_SUBSCRIBE_ALLOWED)
+                            payload = b"".join([elements[0][1], elements[1][1], b"L" + mask]
+                                               + [e[1] for e in elements[3:]])
+                        else:
+                            payload = pa_filter_props(elements)
+                    except (PaFormat, struct.error, IndexError) as exc:
+                        log.info("audio: command %d refused (%s)", cmd, exc)
+                        self.to_client(pa_error_packet(tag))
+                        continue
+                    if target:
+                        log.info("audio: recording from %s refused: the microphone permission "
+                                 "covers microphones only", target)
+                        self.to_client(pa_error_packet(tag))
+                        continue
+                    desc = struct.pack(">I", len(payload)) + desc[4:]
+                if cmd == PA_CMD_GET_SERVER_INFO:
+                    if len(self.info_tags) > 64:
+                        self.info_tags.clear()
+                    self.info_tags.add(tag)
                 if cmd == PA_CMD_CREATE_RECORD_STREAM:
                     if not self.broker.core.mic_request():
-                        self.client.sendall(pa_error_packet(tag))
+                        self.to_client(pa_error_packet(tag))
                         continue
                     self.recording = True
                     self.broker.core.audio_recording_changed()
+                    # The reply tells which source the server chose.
+                    if len(self.record_tags) > 64:
+                        self.record_tags.clear()
+                    self.record_tags.add(tag)
                 if cmd == PA_CMD_AUTH:
                     # No shared memory or memfd: the client configuration in
                     # the sandbox asks for that, this enforces it.
@@ -657,15 +916,17 @@ class AudioConnection:
                     # Credentials let the sound server accept us like any of
                     # your programs; the sandbox's own cookie is not used.
                     creds = struct.pack("iII", os.getpid(), os.getuid(), os.getgid())
-                    self.server.sendmsg([desc + payload],
-                                        [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS, creds)])
+                    with self.server_lock:
+                        self.server.sendmsg([desc + payload],
+                                            [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS, creds)])
                     continue
-            self.server.sendall(desc + payload)
+            self.to_server(desc + payload)
 
 
 class AudioBroker:
-    def __init__(self, core, listen, real, speakers=True):
+    def __init__(self, core, listen, real, speakers=True, host_name="claude-sandbox"):
         self.core, self.listen, self.real, self.speakers = core, listen, real, speakers
+        self.host_name = host_name
         self.conns = set()
         self.lock = threading.Lock()
 
@@ -686,6 +947,11 @@ class AudioBroker:
             client, _ = srv.accept()
             conn = AudioConnection(self, client)
             with self.lock:
+                # Each one is a client of the real sound server, which has a
+                # limit for all programs together.
+                if len(self.conns) >= PA_MAX_CONNECTIONS:
+                    client.close()
+                    continue
                 self.conns.add(conn)
             threading.Thread(target=conn.run, daemon=True).start()
 
@@ -1074,7 +1340,8 @@ class Core:
         self.audio = None
         if inst.get("AUDIO_SOCKET") and inst.get("PULSE_REAL"):
             self.audio = AudioBroker(self, inst["AUDIO_SOCKET"], inst["PULSE_REAL"],
-                                     speakers=inst.get("SPEAKERS", "1") == "1")
+                                     speakers=inst.get("SPEAKERS", "1") == "1",
+                                     host_name=inst.get("SANDBOX_HOSTNAME") or "claude-sandbox")
 
     def start(self):
         if self.secrets:

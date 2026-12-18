@@ -18,6 +18,14 @@
  *    information and device events, so nftables, xfrm and generic netlink
  *    are unreachable even from a user namespace created inside the sandbox
  *  - socketpair(): AF_UNIX only (it loads protocol modules as socket() does)
+ *  - setsockopt() and getsockopt(): the options that lead to kernel code the
+ *    app does not need and that a user namespace created inside the sandbox
+ *    would otherwise reach through an ordinary TCP or UDP socket: the legacy
+ *    firewall tables (iptables, ip6tables, arptables, ebtables), IPVS and
+ *    ipset (level IP, options 64 and above; level IPv6, options 64, 65, 68
+ *    and 69), IPsec policies (IP 16 and 17, IPv6 34 and 35), kernel TLS and
+ *    other upper layer protocols on TCP (TCP_ULP), and UDP encapsulation
+ *    (UDP_ENCAP)
  *  - syslog(2): reading the kernel log
  *  - the kernel keyring (the session keyring is inherited from the caller)
  *  - io_uring, bpf, perf_event_open, userfaultfd
@@ -52,6 +60,14 @@
 #endif
 #define IPPROTO_MPTCP_ 262
 #define SOCK_TYPE_MASK_ 0xf
+/* socket options, by level (values from the kernel headers) */
+#define SO_IP_IPSEC_POLICY_ 16
+#define SO_IP_XFRM_POLICY_ 17
+#define SO_NETFILTER_BASE_ 64
+#define SO_IPV6_IPSEC_POLICY_ 34
+#define SO_IPV6_XFRM_POLICY_ 35
+#define SO_TCP_ULP_ 31
+#define SO_UDP_ENCAP_ 100
 #define NETLINK_ROUTE_ 0
 #define NETLINK_KOBJECT_UEVENT_ 15
 #define X32_SYSCALL_BIT 0x40000000U
@@ -64,7 +80,7 @@
 #define ERRNO(e) (SECCOMP_RET_ERRNO | ((e) & SECCOMP_RET_DATA))
 
 #define MAX_INSNS 128
-#define MAX_LABELS 16
+#define MAX_LABELS 32
 
 /* Jump targets are labels, resolved in emit(). */
 enum { L_NEXT = -1 };
@@ -109,7 +125,8 @@ static int resolve(int at, int target)
 }
 
 enum { L_ALLOW, L_ENOSYS, L_EPERM, L_EAFNOSUPPORT, L_EPROTONOSUPPORT, L_ESOCKTNOSUPPORT, L_SOCKET,
-       L_INET, L_INET_PROTO, L_NETLINK, L_SOCKETPAIR, L_IOCTL };
+       L_INET, L_INET_PROTO, L_NETLINK, L_SOCKETPAIR, L_IOCTL, L_SOCKOPT, L_SO_IP, L_SO_IP6, L_SO_TCP,
+       L_SO_UDP };
 
 int main(int argc, char **argv)
 {
@@ -147,6 +164,8 @@ int main(int argc, char **argv)
 	jeq(__NR_socket, L_SOCKET, L_NEXT);
 	jeq(__NR_socketpair, L_SOCKETPAIR, L_NEXT);
 	jeq(__NR_ioctl, L_IOCTL, L_NEXT);
+	jeq(__NR_setsockopt, L_SOCKOPT, L_NEXT);
+	jeq(__NR_getsockopt, L_SOCKOPT, L_NEXT);
 	for (size_t i = 0; i < sizeof(enosys) / sizeof(enosys[0]); i++)
 		jeq(enosys[i], L_ENOSYS, L_NEXT);
 	for (size_t i = 0; i < sizeof(eperm) / sizeof(eperm[0]); i++)
@@ -202,6 +221,48 @@ int main(int argc, char **argv)
 	load(OFF_ARG(1));
 	jeq(TIOCSTI, L_EPERM, L_NEXT);
 	jeq(TIOCLINUX, L_EPERM, L_ALLOW);
+
+	/*
+	 * setsockopt/getsockopt(fd, level, optname, ...). Inside a user and
+	 * network namespace of its own the app holds CAP_NET_ADMIN, and these
+	 * options then reach the legacy firewall tables, IPVS, ipset and IPsec
+	 * policies through any IPv4 or IPv6 socket. TCP_ULP and UDP_ENCAP need no
+	 * capability at all; TCP_ULP loads the kernel TLS module on demand.
+	 */
+	label(L_SOCKOPT);
+	load(OFF_ARG(1));
+	jeq(IPPROTO_IP, L_SO_IP, L_NEXT);
+	jeq(IPPROTO_IPV6, L_SO_IP6, L_NEXT);
+	jeq(IPPROTO_TCP, L_SO_TCP, L_NEXT);
+	jeq(IPPROTO_UDP, L_SO_UDP, L_ALLOW);
+
+	/* IP: 16, 17 IPsec policy; 64 and above belong to netfilter and IPVS
+	 * (the options of IP itself end below 64; multicast routing, at 200,
+	 * needs a raw socket). */
+	label(L_SO_IP);
+	load(OFF_ARG(2));
+	jeq(SO_IP_IPSEC_POLICY_, L_EPERM, L_NEXT);
+	jeq(SO_IP_XFRM_POLICY_, L_EPERM, L_NEXT);
+	jge(SO_NETFILTER_BASE_, L_EPERM, L_ALLOW);
+
+	/* IPv6: 34, 35 IPsec policy; 64, 65, 68, 69 ip6tables. 66 and 67 are
+	 * IPV6_RECVTCLASS and IPV6_TCLASS, which QUIC uses. */
+	label(L_SO_IP6);
+	load(OFF_ARG(2));
+	jeq(SO_IPV6_IPSEC_POLICY_, L_EPERM, L_NEXT);
+	jeq(SO_IPV6_XFRM_POLICY_, L_EPERM, L_NEXT);
+	jeq(64, L_EPERM, L_NEXT);
+	jeq(65, L_EPERM, L_NEXT);
+	jeq(68, L_EPERM, L_NEXT);
+	jeq(69, L_EPERM, L_ALLOW);
+
+	label(L_SO_TCP);
+	load(OFF_ARG(2));
+	jeq(SO_TCP_ULP_, L_EPERM, L_ALLOW);
+
+	label(L_SO_UDP);
+	load(OFF_ARG(2));
+	jeq(SO_UDP_ENCAP_, L_EPERM, L_ALLOW);
 
 	label(L_ALLOW);
 	ret(SECCOMP_RET_ALLOW);

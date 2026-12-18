@@ -124,6 +124,8 @@ CLAUDE_SSH_AGENT=0
 CLAUDE_REQUIRE_LANDLOCK=0
 CLAUDE_SECCOMP=1
 CLAUDE_WAYLAND_CONTEXT=auto
+CLAUDE_NOTIFICATIONS=portal
+CLAUDE_TRAY=1
 CLAUDE_NOTIFY_FIRST_START=1
 CLAUDE_PASS_ENV=( )
 CLAUDE_APP_ARGS=( )
@@ -166,6 +168,7 @@ case "${network}" in
 esac
 case "${CLAUDE_MIC}" in ask|allow|deny) ;; *) die "CLAUDE_MIC must be ask, allow or deny" ;; esac
 case "${CLAUDE_KEYRING}" in own|basic) ;; *) die "CLAUDE_KEYRING must be own or basic" ;; esac
+case "${CLAUDE_NOTIFICATIONS}" in portal|direct|off) ;; *) die "CLAUDE_NOTIFICATIONS must be portal, direct or off" ;; esac
 # Host name inside the sandbox; the app shows it as this computer's name in
 # your Claude account. Empty: claude-sandbox- plus six random characters,
 # chosen once per user and computer, so computers can be told apart without
@@ -385,20 +388,47 @@ for p in "${CLAUDE_PORTALS[@]}"; do
 				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop"
 				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop"
 			) ;;
+		# CLAUDE_NOTIFICATIONS=off: no notifications by any path.
+		Notification)
+			[[ ${CLAUDE_NOTIFICATIONS} == off ]] \
+				|| portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
 		*) portal_rules+=( "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.${p}.*@/org/freedesktop/portal/desktop" ) ;;
 	esac
 done
 # Desktop services: one interface on one object each. A --talk rule would
 # open every object of the process that owns the name, which is the desktop
 # shell itself (plasmashell, kded6, ksmserver, PowerDevil or gnome-shell).
-desktop_rules=(
-	"--call=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications"
-	"--broadcast=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications"
-	"--call=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
-	"--call=org.kde.StatusNotifierWatcher=org.freedesktop.DBus.Properties.*@/StatusNotifierWatcher"
-	"--broadcast=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
-	"--call=com.canonical.AppMenu.Registrar=com.canonical.AppMenu.Registrar.*@/com/canonical/AppMenu/Registrar"
-)
+desktop_rules=( )
+# Notifications. The desktop's own notification service takes more from a
+# program than a text: paths of image files, which the desktop shell then
+# opens and decodes itself, the name and icon of any other program, a reply
+# field, and requests that concern other programs' notifications (close,
+# replace, do not disturb). The proxy cannot check arguments. So the app's
+# notifications go through the Notification portal (CLAUDE_PORTALS), which
+# passes on text, buttons and a checked icon under the app's own name:
+# libnotify, which Electron uses, takes the portal with NOTIFY_FORCE_PORTAL.
+# direct: the notification service itself, limited to its four standard
+# methods (no "do not disturb"); for desktops without a notification portal.
+if [[ ${CLAUDE_NOTIFICATIONS} == direct ]]; then
+	for method in Notify CloseNotification GetCapabilities GetServerInformation; do
+		desktop_rules+=( "--call=org.freedesktop.Notifications=org.freedesktop.Notifications.${method}@/org/freedesktop/Notifications" )
+	done
+	desktop_rules+=( "--broadcast=org.freedesktop.Notifications=org.freedesktop.Notifications.*@/org/freedesktop/Notifications" )
+fi
+# The app's own tray icon. A tray item may name a folder of icon files, which
+# the desktop shell then reads: CLAUDE_TRAY=0 leaves the tray out (the
+# sandbox manager's icon does not depend on it).
+tray_rules=( )
+if (( CLAUDE_TRAY )); then
+	desktop_rules+=(
+		"--call=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
+		"--call=org.kde.StatusNotifierWatcher=org.freedesktop.DBus.Properties.*@/StatusNotifierWatcher"
+		"--broadcast=org.kde.StatusNotifierWatcher=org.kde.StatusNotifierWatcher.*@/StatusNotifierWatcher"
+		"--call=com.canonical.AppMenu.Registrar=com.canonical.AppMenu.Registrar.*@/com/canonical/AppMenu/Registrar"
+	)
+	tray_rules=( --own=org.kde.StatusNotifierItem-2-1 --own=org.kde.StatusNotifierItem-2-2
+		--own=org.kde.StatusNotifierItem-2-3 --own=org.kde.StatusNotifierItem-2-4 )
+fi
 for path in /org/freedesktop/ScreenSaver /ScreenSaver; do
 	for method in Inhibit UnInhibit; do
 		desktop_rules+=( "--call=org.freedesktop.ScreenSaver=org.freedesktop.ScreenSaver.${method}@${path}" )
@@ -421,11 +451,7 @@ start_proxy "${session_bus}" "${session_sock}" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop" \
-	"${desktop_rules[@]}" \
-	--own=org.kde.StatusNotifierItem-2-1 \
-	--own=org.kde.StatusNotifierItem-2-2 \
-	--own=org.kde.StatusNotifierItem-2-3 \
-	--own=org.kde.StatusNotifierItem-2-4
+	"${desktop_rules[@]}" "${tray_rules[@]}"
 
 # ------------------------------------------------------------------ Wayland ---
 # On the compositor's own socket every client is trusted: KWin and wlroots
@@ -750,11 +776,30 @@ for l in /sys/class/net/* /sys/class/ieee80211/* /sys/class/bluetooth/*; do
 	d=$(realpath -- "${l}" 2>/dev/null) || continue
 	[[ ${d} == /sys/devices/*/* ]] && sys_hide[${d%/*}]=1
 done
+# USB devices, from each root hub down: serial numbers of what is plugged in,
+# and per-device transfer counters (urbnum) that move with every key pressed
+# on a USB keyboard. Graphics do not need them.
+for l in /sys/bus/usb/devices/usb*; do
+	d=$(realpath -- "${l}" 2>/dev/null) || continue
+	[[ ${d} == /sys/devices/*/* ]] && sys_hide[${d}]=1
+done
 for d in "${!sys_hide[@]}"; do
 	[[ -d ${d} ]] && args+=( --tmpfs "${d}" )
 done
+# Covered in the sandbox's /proc: the interrupt counters of single devices
+# (they show when keys are pressed in other programs) and the names of the
+# keys in your kernel keyrings.
+: >"${inst}/empty"
+chmod 0444 "${inst}/empty"
+proc_cover=( )
+for f in /proc/interrupts /proc/softirqs /proc/keys /proc/key-users; do
+	[[ -e ${f} ]] && proc_cover+=( --ro-bind "${inst}/empty" "${f}" )
+done
+# /proc/irq/N/spurious counts every interrupt of that line as well.
+[[ -d /proc/irq ]] && proc_cover+=( --tmpfs /proc/irq )
 args+=(
 	--proc /proc
+	"${proc_cover[@]}"
 	--dev /dev
 	--tmpfs /run
 	--perms 0700 --dir "${rundir}"
@@ -804,6 +849,7 @@ env_args=(
 	--setenv GIO_USE_PORTALS 1
 	"${audio_env[@]}"
 )
+[[ ${CLAUDE_NOTIFICATIONS} == portal ]] && env_args+=( --setenv NOTIFY_FORCE_PORTAL 1 )
 (( CLAUDE_SYSTEM_BUS )) && [[ -n ${system_sock:-} ]] \
 	&& env_args+=( --setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/dbus/system_bus_socket )
 if (( CLAUDE_SSH_AGENT )) && [[ -S ${SSH_AUTH_SOCK:-} ]]; then
