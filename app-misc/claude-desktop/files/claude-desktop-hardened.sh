@@ -306,7 +306,33 @@ check_shared_path() {
 	case "${conf_dir_real}/" in "${real%/}/"*) die "${what} '${path}' contains the launcher configuration (${conf_dir_real})";; esac
 	case "${state_real}/" in "${real%/}/"*) die "${what} '${path}' contains the launcher state (${state_real})";; esac
 	case "${real}/" in "${sbhome_real}/"*) die "${what} '${path}' is inside the sandbox home";; esac
+	no_sockets "${what}" "${path}" "${real}"
 	printf '%s' "${real}"
+}
+
+# Folders where programs outside the sandbox keep their sockets: the session
+# bus, the systemd user manager, gpg-agent, the sound server, this sandbox's
+# own control socket (all in the runtime folder), the system bus, X11, SSH
+# agents and terminal multiplexers (in /tmp). A share that contains one of
+# them, or lies inside one, would let the app talk to those programs directly,
+# past every filter. Read-only does not help: a socket answers through a
+# read-only mount. /tmp and /var/tmp are refused only as a whole.
+socket_dirs=( "${XDG_RUNTIME_DIR}" /run/user /run/dbus /run/systemd /dev /proc /sys
+	/tmp/.X11-unix /tmp/.ICE-unix )
+no_sockets() {	# <what> <path as given> <real path>
+	local what=$1 path=$2 real=$3 d s
+	for d in "${socket_dirs[@]}" /tmp /var/tmp; do
+		d=$(realpath -m -- "${d}")
+		case "${d}/" in "${real%/}/"*) die "${what} '${path}' contains ${d}, where programs outside the sandbox keep their sockets (session bus, systemd, gpg-agent, X11 and others): the app could talk to them past the sandbox";; esac
+	done
+	for d in "${socket_dirs[@]}"; do
+		d=$(realpath -m -- "${d}")
+		case "${real}/" in "${d}/"*) die "${what} '${path}' is inside ${d}, where programs outside the sandbox keep their sockets: the app could talk to them past the sandbox";; esac
+	done
+	# Any other socket near the top of the share: a warning, since some are
+	# harmless (git's file system monitor keeps one in .git).
+	s=$(find "${real}" -xdev -maxdepth 3 -type s -print -quit 2>/dev/null) || true
+	[[ -z ${s} ]] || msg "warning: ${what} '${path}' contains a socket (${s}); the app can talk to the program behind it"
 }
 
 # Mount points inside Claude's home folder. The app owns that folder. A link
@@ -818,8 +844,9 @@ args+=(
 [[ ${app_file} != "${APP_BIN}" ]] && args+=( --ro-bind "${app_file}" "${APP_BIN}" )
 for rel in "${CLAUDE_RO_HOME_PATHS[@]}"; do
 	(( handoff )) && break
-	[[ -e ${HOME}/${rel} ]] && plain_in_home "${HOME}/${rel}" \
-		&& args+=( --ro-bind "${HOME}/${rel}" "${HOME}/${rel}" )
+	[[ -e ${HOME}/${rel} ]] || continue
+	no_sockets "CLAUDE_RO_HOME_PATHS entry" "${rel}" "$(realpath -- "${HOME}/${rel}")"
+	plain_in_home "${HOME}/${rel}" && args+=( --ro-bind "${HOME}/${rel}" "${HOME}/${rel}" )
 done
 args+=( "${ws_args[@]}" )
 

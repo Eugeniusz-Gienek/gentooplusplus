@@ -113,6 +113,19 @@ Default: \f[I]\[ti]/ClaudeWorkspace\f[R], created on first start.
 Your whole home directory, a folder that contains the launcher
 configuration or state, and the sandbox home itself are refused as
 workspaces.
+So are folders where programs outside the sandbox keep their sockets,
+and any folder that contains one: your runtime folder
+(\f[I]/run/user/UID\f[R], with the session bus, the systemd user
+manager, gpg-agent and the sound server), \f[I]/run/dbus\f[R],
+\f[I]/run/systemd\f[R], \f[I]/tmp\f[R] and \f[I]/var/tmp\f[R] as a
+whole, \f[I]/tmp/.X11-unix\f[R], \f[I]/dev\f[R], \f[I]/proc\f[R] and
+\f[I]/sys\f[R].
+Through such a socket the app would talk to the program behind it
+directly, past every filter of the sandbox, and read-only sharing does
+not prevent that.
+The same applies to \f[B]CLAUDE_EXTRA_RO_PATHS\f[R] and
+\f[B]CLAUDE_RO_HOME_PATHS\f[R]; any other socket the launcher finds near
+the top of a shared folder is named in a warning.
 Workspaces below your home directory and the read-only parts of your
 home (\f[B]CLAUDE_RO_HOME_PATHS\f[R]) are mounted at their places inside
 the private home directory, which the app owns.
@@ -980,6 +993,25 @@ own Help menu, because the app\[cq]s code is not modified.
 The unconfined app can still be started deliberately as
 \f[I]/usr/lib/claude-desktop/claude-desktop.real\f[R]; every path the
 app itself uses or writes leads into the sandbox.
+.IP \[bu] 2
+The terminal launcher \f[I]ccd\f[R], which some builds ship in
+\f[I]/usr/lib/claude-desktop/resources/bin\f[R], is not linked to
+\f[I]/usr/bin\f[R] in hardened mode: it would run outside the sandbox.
+.IP \[bu] 2
+The Claude in Chrome browser extension cannot pair with the app.
+Its helper is started by your browser, outside the sandbox, and offers
+its socket in your \f[I]/tmp\f[R], which the sandbox does not share.
+This is intended: through it, the app would act in your real browser
+with your sign-ins.
+.IP \[bu] 2
+Extension files (.mcpb, .skill) opened from the file manager reach the
+app only when they are in a workspace; copy others in with
+\f[B]claude-desktop-share\f[R] first.
+.IP \[bu] 2
+GNOME search (USE=gnome): \f[B]Ask Claude\f[R] opens Claude in the
+sandbox, but Claude Code sessions are not listed.
+The search helper runs outside the sandbox and reads only the unconfined
+app\[cq]s folder, never files the sandboxed app wrote.
 .SH RECOMMENDED ADDITIONAL MEASURES
 .TP
 \f[B]Hardware tokens\f[R]
@@ -1015,6 +1047,12 @@ visible: Claude is still starting, or its sandbox has not ended.
 A second full sandbox is not started beside it.
 Try again in a moment, or end the sandbox with \f[B]claude-sandbox
 stop\f[R].
+.TP
+\f[B]\[lq]\&... contains \&..., where programs outside the sandbox keep their sockets\[rq]\f[R] or \f[B]\[lq]\&... is inside \&...\[rq]\f[R]
+A workspace or shared path would hand the app sockets of programs
+outside the sandbox (see Workspace folders).
+Share a folder inside it instead, for example \f[I]/tmp/project\f[R]
+rather than \f[I]/tmp\f[R].
 .TP
 \f[B]\[lq]not shared: \&...\[rq] or the notification \[lq]a shared folder was left out\[rq]\f[R]
 Claude\[cq]s home folder has a link where a workspace or a read-only

@@ -31,7 +31,7 @@ done
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-for tool in curl gpg sha256sum portageq ebuild; do
+for tool in curl gpg sha256sum portageq ebuild ar tar; do
 	command -v "${tool}" >/dev/null || die "'${tool}' is required"
 done
 
@@ -98,6 +98,51 @@ curl -fL --progress-bar -o "${work}/distfiles/${deb}" "${REPO_URL}/pool/main/c/c
 got_deb=$(sha256sum "${work}/distfiles/${deb}" | cut -d' ' -f1)
 [[ ${got_deb} == "${want_deb}" ]] || die ".deb checksum mismatch (want ${want_deb}, got ${got_deb})"
 
+# Hardened mode depends on parts of the .deb that can start programs outside
+# the sandbox (files/claude-desktop-review.sh prints them). The ebuild pins
+# the SHA-256 of that text in HARDENED_REVIEWED and stops a hardened build
+# that differs; show here what changed, so it can be reviewed now.
+review_text() {	# <deb> <dir>: prints the review text, unpacking into <dir>
+	local deb=$1 dir=$2 member
+	mkdir -p "${dir}/control" "${dir}/data"
+	for member in control data; do
+		local name
+		name=$(ar t "${deb}" | grep -m1 "^${member}\.tar") || die "no ${member} archive in ${deb}"
+		( cd "${dir}" && ar x "${deb}" "${name}" ) || die "cannot read ${deb}"
+		tar -xf "${dir}/${name}" -C "${dir}/${member}" || die "cannot unpack ${name}"
+	done
+	bash "${pkgdir}/files/claude-desktop-review.sh" "${dir}/control" "${dir}/data"
+}
+echo ">>> Comparing what hardened mode depends on"
+review_text "${work}/distfiles/${deb}" "${work}/new" > "${work}/new.txt"
+new_sum=$(sha256sum "${work}/new.txt" | cut -d' ' -f1)
+old_sum=$(sed -n 's/^HARDENED_REVIEWED="\([0-9a-f]*\)"$/\1/p' "${pkgdir}/claude-desktop-${current}.ebuild")
+review_note=
+if [[ ${new_sum} != "${old_sum}" ]]; then
+	keep="${TMPDIR:-/tmp}/claude-desktop-${latest}-review"
+	mkdir -p "${keep}"
+	cp "${work}/new.txt" "${keep}/review.txt"
+	distdir=$(portageq distdir 2>/dev/null) || distdir=""
+	old_deb="${distdir}/claude-desktop_${current_pv}_${ARCH}.deb"
+	if [[ -n ${distdir} && -f ${old_deb} ]]; then
+		review_text "${old_deb}" "${work}/old" > "${work}/old.txt"
+		diff -u --label "${current_pv}" --label "${latest}" "${work}/old.txt" "${work}/new.txt" \
+			> "${keep}/changes.diff" || true
+		echo "    CHANGED since ${current_pv}: ${keep}/changes.diff"
+	else
+		echo "    CHANGED since the reviewed version (${current_pv} is not in DISTDIR for a diff):"
+		echo "    ${keep}/review.txt"
+	fi
+	review_note="
+    Hardened mode: review ${keep} first. Mirror in src_install only what keeps
+    the sandbox intact (nothing new may start outside it), then set in
+    claude-desktop-${latest}.ebuild:
+      HARDENED_REVIEWED=\"${new_sum}\"
+    Until then, hardened builds of ${latest} stop in src_unpack."
+else
+	echo "    unchanged"
+fi
+
 echo ">>> Creating claude-desktop-${latest}.ebuild"
 cp "${pkgdir}/claude-desktop-${current}.ebuild" "${pkgdir}/claude-desktop-${latest}.ebuild"
 if (( prune )); then
@@ -113,7 +158,8 @@ if [[ -n ${distdir} && -w ${distdir} ]]; then
 fi
 
 cat <<EOF
->>> Done. Review and publish:
+>>> Done.${review_note}
+>>> Review and publish:
     cd "${overlay}"
     git add ${CP}
     git commit -m "${CP}: add ${latest}"

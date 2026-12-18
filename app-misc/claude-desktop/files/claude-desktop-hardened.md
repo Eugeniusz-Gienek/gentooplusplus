@@ -38,7 +38,7 @@ The app's executable checks the integrity of its own code archive and refuses to
 :   _~/.local/share/claude-desktop-hardened/home_ is mounted as the app's home directory. Sign-in, settings, MCP servers (_.config/Claude/claude_desktop_config.json_), Claude Code and Cowork data are stored there. Data of an earlier, unconfined installation in _~/.config/Claude_ is not used, so you sign in once more. The app's storage folder for artifacts and scheduled tasks (Settings, Desktop app, default _~/Claude_) is inside this home too, at _~/.local/share/claude-desktop-hardened/home/Claude_; to keep it in your real _~/Claude_, add "${HOME}/Claude" to **CLAUDE_WORKSPACES**. Links to local folders in the app do not open your file manager; use **Open Claude's home folder** in the shield icon menu.
 
 **Workspace folders**
-:   The folders listed in **CLAUDE_WORKSPACES** appear at their real paths, writable or read-only. Default: _~/ClaudeWorkspace_, created on first start. Your whole home directory, a folder that contains the launcher configuration or state, and the sandbox home itself are refused as workspaces. Workspaces below your home directory and the read-only parts of your home (**CLAUDE_RO_HOME_PATHS**) are mounted at their places inside the private home directory, which the app owns. If the launcher finds a link at such a place, it does not share that folder for this start and names it in a notification and in the log; remove the link in Claude's home folder to share the folder again.
+:   The folders listed in **CLAUDE_WORKSPACES** appear at their real paths, writable or read-only. Default: _~/ClaudeWorkspace_, created on first start. Your whole home directory, a folder that contains the launcher configuration or state, and the sandbox home itself are refused as workspaces. So are folders where programs outside the sandbox keep their sockets, and any folder that contains one: your runtime folder (_/run/user/UID_, with the session bus, the systemd user manager, gpg-agent and the sound server), _/run/dbus_, _/run/systemd_, _/tmp_ and _/var/tmp_ as a whole, _/tmp/.X11-unix_, _/dev_, _/proc_ and _/sys_. Through such a socket the app would talk to the program behind it directly, past every filter of the sandbox, and read-only sharing does not prevent that. The same applies to **CLAUDE_EXTRA_RO_PATHS** and **CLAUDE_RO_HOME_PATHS**; any other socket the launcher finds near the top of a shared folder is named in a warning. Workspaces below your home directory and the read-only parts of your home (**CLAUDE_RO_HOME_PATHS**) are mounted at their places inside the private home directory, which the app owns. If the launcher finds a link at such a place, it does not share that folder for this start and names it in a notification and in the log; remove the link in Claude's home folder to share the folder again.
 
 **/usr, read-only**
 :   The app, its libraries and the tools Claude Code runs live in _/usr_. Its content is installed by Portage and is the same as on every system with the same packages. _/usr/local_ and _/usr/src_ are hidden (**CLAUDE_HIDE_PATHS**).
@@ -308,6 +308,10 @@ All other arguments, such as claude:// links, are passed to the app.
 - Kernel statistics: _/proc/stat_ stays readable, because many programs need it. Its interrupt line counts the interrupts of each device; with a built-in (PS/2) keyboard, one of these numbers typically moves with every key pressed. A program that watches it learns when keys are pressed, not which.
 - The About entry is in the menu of the Claude icon, not in the app's own Help menu, because the app's code is not modified.
 - The unconfined app can still be started deliberately as _/usr/lib/claude-desktop/claude-desktop.real_; every path the app itself uses or writes leads into the sandbox.
+- The terminal launcher _ccd_, which some builds ship in _/usr/lib/claude-desktop/resources/bin_, is not linked to _/usr/bin_ in hardened mode: it would run outside the sandbox.
+- The Claude in Chrome browser extension cannot pair with the app. Its helper is started by your browser, outside the sandbox, and offers its socket in your _/tmp_, which the sandbox does not share. This is intended: through it, the app would act in your real browser with your sign-ins.
+- Extension files (.mcpb, .skill) opened from the file manager reach the app only when they are in a workspace; copy others in with **claude-desktop-share** first.
+- GNOME search (USE=gnome): **Ask Claude** opens Claude in the sandbox, but Claude Code sessions are not listed. The search helper runs outside the sandbox and reads only the unconfined app's folder, never files the sandboxed app wrote.
 
 # Recommended additional measures
 
@@ -327,6 +331,9 @@ All other arguments, such as claude:// links, are passed to the app.
 
 **"a Claude sandbox is running, but the app in it was not found"**
 :   For 30 seconds a launcher held the sandbox lock while no app process was visible: Claude is still starting, or its sandbox has not ended. A second full sandbox is not started beside it. Try again in a moment, or end the sandbox with **claude-sandbox stop**.
+
+**"... contains ..., where programs outside the sandbox keep their sockets"** or **"... is inside ..."**
+:   A workspace or shared path would hand the app sockets of programs outside the sandbox (see Workspace folders). Share a folder inside it instead, for example _/tmp/project_ rather than _/tmp_.
 
 **"not shared: ..." or the notification "a shared folder was left out"**
 :   Claude's home folder has a link where a workspace or a read-only part of your home is mounted. The message names the link; look at it and remove it (it was created inside the sandbox), then restart Claude.

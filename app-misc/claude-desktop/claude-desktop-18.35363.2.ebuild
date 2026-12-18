@@ -158,6 +158,14 @@ Full description: man claude-desktop"
 
 CLAUDE_HOME="/usr/lib/${PN}"
 
+# Hardened mode: the parts of the .deb that can start programs outside the
+# sandbox were reviewed for this version (files/claude-desktop-review.sh
+# prints them: maintainer scripts, desktop entry, GNOME search provider, MIME
+# types, files outside the app folder, programs beside the app). This is the
+# SHA-256 of that text. A build that differs, for example one that ships
+# resources/bin/ccd, stops in src_unpack until it is reviewed again.
+HARDENED_REVIEWED="ce35b000d488f4de1104fdb15d7b0fca2c58bbb8bb31d1b8431f07d6001cb296"
+
 pkg_setup() {
 	# Soft checks only: USER_NS for the Chromium namespace sandbox (the SUID
 	# chrome-sandbox is the fallback), KVM + VHOST_VSOCK for the Cowork VM;
@@ -171,6 +179,38 @@ pkg_setup() {
 		~SECCOMP ~SECCOMP_FILTER"
 	linux-info_pkg_setup
 	use hardened && python-single-r1_pkg_setup
+}
+
+src_unpack() {
+	unpacker_src_unpack
+	use hardened || return 0
+
+	# The control archive (maintainer scripts), which unpacker leaves out.
+	local deb="${DISTDIR}/${PN}_${PV}_amd64.deb" ctl got
+	ctl=$("$(tc-getBUILD_AR)" t "${deb}" | grep -m1 '^control\.tar') \
+		|| die "no control archive in ${deb}"
+	"$(tc-getBUILD_AR)" p "${deb}" "${ctl}" > "${T}/${ctl}" || die
+	mkdir "${T}/deb-control" || die
+	pushd "${T}/deb-control" >/dev/null || die
+	unpacker "${T}/${ctl}"
+	popd >/dev/null || die
+
+	bash "${FILESDIR}/${PN}-review.sh" "${T}/deb-control" "${WORKDIR}" \
+		> "${T}/hardened-review.txt" || die
+	got=$(sha256sum "${T}/hardened-review.txt") || die
+	got=${got%% *}
+	if [[ ${got} != "${HARDENED_REVIEWED}" ]]; then
+		eerror "This build of Claude Desktop differs from the one reviewed for hardened"
+		eerror "mode: in its maintainer scripts, desktop entry, GNOME search provider,"
+		eerror "MIME types, files outside ${CLAUDE_HOME} or programs beside the app."
+		eerror "Any of these can start a program outside the sandbox."
+		eerror
+		eerror "Review ${T}/hardened-review.txt (scripts/claude-desktop-bump.sh"
+		eerror "shows what changed since the previous version), mirror in src_install"
+		eerror "only what keeps the sandbox intact, then set in the ebuild:"
+		eerror "  HARDENED_REVIEWED=\"${got}\""
+		die "hardened mode: this build is not reviewed"
+	fi
 }
 
 src_compile() {
@@ -261,7 +301,9 @@ src_install() {
 	fi
 
 	# Terminal launcher, only in builds that ship it (mirrors the .deb postinst).
-	if [[ -x ${res}/bin/ccd ]]; then
+	# Not in hardened mode: it would run outside the sandbox, and what it
+	# starts is not documented (18.35363.2 ships none).
+	if [[ -x ${res}/bin/ccd ]] && ! use hardened; then
 		dosym -r "${CLAUDE_HOME}/resources/bin/ccd" /usr/bin/ccd
 	fi
 
@@ -338,6 +380,12 @@ pkg_postinst() {
 		local FORCE_PRINT_ELOG=1
 		readme.gentoo_print_elog
 		elog
+		if [[ -x ${EROOT}${CLAUDE_HOME}/resources/bin/ccd ]]; then
+			elog "This build ships a terminal launcher, ${CLAUDE_HOME}/resources/bin/ccd."
+			elog "It is not linked to /usr/bin/ccd in hardened mode: it would run"
+			elog "outside the sandbox. Start Claude with claude-desktop instead."
+			elog
+		fi
 	fi
 
 	if use cowork; then
