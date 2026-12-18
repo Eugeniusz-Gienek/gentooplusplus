@@ -45,6 +45,8 @@ STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/claude-desktop-hardened"
 DNS_FORWARD=169.254.1.53
 # Bus name of the sandbox manager's keyring bridge (claude-sandbox).
 SECRETS_NAME=org.gentooplusplus.ClaudeSandbox.Secrets
+# Bus name of the sandbox manager's link service (claude-sandbox).
+LINKS_NAME=org.gentooplusplus.ClaudeSandbox.Links
 # Testing only: run another program in place of the app, inside the same sandbox.
 [[ -n ${CLAUDE_HARDENED_TEST_EXEC:-} ]] && APP_BIN=${CLAUDE_HARDENED_TEST_EXEC} APP_REAL=
 
@@ -407,13 +409,22 @@ start_proxy() {
 portal_rules=( )
 for p in "${CLAUDE_PORTALS[@]}"; do
 	case "${p}" in
-		# Links only. OpenFile and OpenDirectory take a file descriptor and
-		# would open what the app wrote with programs outside the sandbox.
+		# Links. The portal opens more than links: local files and links of
+		# every kind (steam://, vscode://, ...), with programs outside the
+		# sandbox and often without asking. So the sandbox manager's link
+		# service opens them instead and passes on web, mail and claude://
+		# links only (the app's xdg-open uses it). Only without the manager
+		# does the app reach the portal itself; a second start that only hands
+		# over a link needs neither.
 		OpenURI)
-			portal_rules+=(
-				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop"
-				"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop"
-			) ;;
+			if (( manager )); then
+				portal_rules+=( "--call=${LINKS_NAME}=${LINKS_NAME}.Open@/org/gentooplusplus/ClaudeSandbox/Links" )
+			elif (( ! handoff )); then
+				portal_rules+=(
+					"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop"
+					"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop"
+				)
+			fi ;;
 		# CLAUDE_NOTIFICATIONS=off: no notifications by any path.
 		Notification)
 			[[ ${CLAUDE_NOTIFICATIONS} == off ]] \
@@ -472,7 +483,6 @@ start_proxy "${session_bus}" "${session_sock}" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Introspectable.*@/org/freedesktop/portal/desktop" \
-	"--call=org.freedesktop.portal.Desktop=org.freedesktop.host.portal.Registry.*@/org/freedesktop/portal/desktop" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*" \
 	"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*" \
 	"--broadcast=org.freedesktop.portal.Desktop=*@/org/freedesktop/portal/desktop/*" \
@@ -874,6 +884,7 @@ env_args=(
 	--setenv NO_AT_BRIDGE 1
 	--setenv GTK_A11Y none
 	--setenv GIO_USE_PORTALS 1
+	--setenv CLAUDE_SANDBOX_LINKS "$( (( manager )) && echo manager || echo portal )"
 	"${audio_env[@]}"
 )
 [[ ${CLAUDE_NOTIFICATIONS} == portal ]] && env_args+=( --setenv NOTIFY_FORCE_PORTAL 1 )

@@ -94,7 +94,7 @@ The sandbox manager (**claude-sandbox**) starts with the app, runs outside the s
 :   From the tray menu, the status window or **claude-sandbox allow host**: an address, a network address with port, or a host name. A name is resolved on this computer, so names from your own _/etc/hosts_ work without that file becoming visible; the sandbox gets one line for this name only, removed again when the grant ends. Durations: 15 minutes, 1 hour, 8 hours, until Claude quits, or always.
 
 **Microphone**
-:   The app reaches your sound server only through the manager's audio broker. Playback works (**CLAUDE_SPEAKERS**). When the app starts recording, a notification asks, with **Review...** and **Deny**; the microphone is turned on in the status window (15 minutes, 1 hour or until Claude quits), and the recording waits up to a minute for that. Revoking, from the tray, the status window or **claude-sandbox revoke mic**, or the end of the grant stops running recordings at once. The broker also refuses commands that would load sound server modules, change devices, change, move or stop other programs' streams, list other programs' streams and clients, stop the sound server, or use shared memory.
+:   The app reaches your sound server only through the manager's audio broker. Playback works (**CLAUDE_SPEAKERS**). When the app starts recording, a notification asks, with **Review...** and **Deny**; the microphone is turned on in the status window (15 minutes, 1 hour or until Claude quits), and the recording waits up to a minute for that. Revoking, from the tray, the status window or **claude-sandbox revoke mic**, or the end of the grant stops running recordings at once; the app's connection to the sound server stays, so its next recording asks again. The broker also refuses commands that would load sound server modules, change devices, change, move or stop other programs' streams, list other programs' streams and clients, stop the sound server, or use shared memory.
 
 **Always**
 :   An **Always** decision is written to _~/.config/claude-desktop/hardened.conf_ (for example **CLAUDE_LAN_ALLOW+=( "nas.lan:8080" )**), where you can see and remove it.
@@ -124,6 +124,7 @@ The app keeps its sign-in and other secrets (such as SSH passwords and environme
 
 - The bridge uses whatever keyring your desktop provides through the Secret Service interface: KDE Wallet (also through its own Secret Service name when "Use KWallet for the Secret Service interface" is off), GNOME Keyring or KeePassXC. Nothing needs to be selected per desktop.
 - Every entry the app creates is marked as Claude's. The app finds, reads, changes and deletes only marked entries. Your other secrets are invisible to it, even when it asks for them by their exact address; locking the keyring, creating or deleting collections and changing aliases are refused.
+- The names of the attributes the app gives its entries are stored with the prefix _claude-desktop-sandbox:_ (the app sees them without it), so other programs' searches never find an entry the app made and never use a value it chose. Entries from versions before this, stored without the prefix, are still found.
 - Secrets travel encrypted between the app and your keyring; the bridge does not decrypt them.
 - The entries appear in your keyring manager as Chromium Safe Storage and Chrome Safe Storage Control, with the attribute claude-desktop-sandbox.
 
@@ -174,7 +175,9 @@ Notifications go through the Notification portal (**CLAUDE_NOTIFICATIONS=portal*
 
 A tray item may name a folder of icon files, which the desktop shell then reads. Claude's own tray icon does not use one (it sends the picture itself), so this matters only for an app that misbehaves. **CLAUDE_TRAY=0** leaves the app's own tray icon out; the sandbox manager's icon does not depend on it. Together with **CLAUDE_NOTIFICATIONS=off**, no path is left by which the desktop shell opens files the app names.
 
-Links open in your normal browser through the OpenURI portal, which is limited to links. Local files are never opened outside the sandbox.
+Links open in your normal browser through the sandbox manager's link service. It passes on web and mail links (http, https and mailto, the latter without parameters such as attach, which some mail clients use to attach local files) and claude:// links, at most 20 a minute. The app does not reach the OpenURI portal itself: the portal would also open local files and links of every other kind (steam://, vscode://, ...) with programs outside the sandbox, and it does so without asking whenever only one program handles that kind. Without the sandbox manager (**CLAUDE_MANAGER=0**), the app's links go to the portal directly.
+
+The portals' host registry is not reachable either: through it, the app could present itself to the portals as any other installed program, with that program's name in notifications and its permissions. The portals identify the app by the program that started it, normally the Claude menu entry.
 
 The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be added to **CLAUDE_PORTALS**. They give access to the screen, to keyboard and mouse, or to the camera, so add them only for features you use.
 
@@ -188,7 +191,7 @@ bubblewrap applies a seccomp filter to the app and everything it starts (**CLAUD
 :   _/dev/dri_ and NVIDIA devices are available (**CLAUDE_GPU**).
 
 **Cowork**
-:   _/dev/kvm_ and _/dev/vhost-vsock_ are available (**CLAUDE_COWORK**). Folders you share with Cowork must be inside a workspace.
+:   _/dev/kvm_ and _/dev/vhost-vsock_ are available (**CLAUDE_COWORK**). Folders you share with Cowork must be inside a workspace. This hands the app the kernel's virtualization interface, which the system call filter does not narrow, and VSOCK sockets, which do not pass through the sandbox's network rules: the app can reach VSOCK services of this computer, if any run (agents of other virtual machines, for example). Set **CLAUDE_COWORK=0** if you do not use Cowork.
 
 **Sound and microphone**
 :   Through the audio broker of the sandbox manager: playback is on (**CLAUDE_SPEAKERS**), the microphone asks when used (**CLAUDE_MIC=ask**; **allow** or **deny** to decide permanently). Without the sandbox manager there is no sound: the sound server's own socket would let the app load sound server modules, which run outside the sandbox.
@@ -300,7 +303,7 @@ All other arguments, such as claude:// links, are passed to the app.
 - The keyring bridge needs a running Secret Service; the app may trigger the unlock prompt of your keyring.
 - Files in Claude's home folder were written by the app. Treat them like downloads when you open the folder from the shield icon menu.
 - The sandbox limits what the app can see, not what it does with it: anything inside the sandbox can be sent to the internet, including to Anthropic, which the app needs to work.
-- Anything the app writes into a workspace, such as scripts, Makefiles or git hooks, runs without the sandbox when you execute it yourself. Review it first.
+- Anything the app writes into a workspace, such as scripts, Makefiles or git hooks, runs without the sandbox when you execute it yourself. Review it first. A file that looks like a document can be a script or a launcher (a .desktop file shows the name and icon it chooses); Dolphin asks whether to open or execute such a file, so answer Open unless you checked it. Opening a folder also lets the file manager make previews, which decodes the files there outside the sandbox.
 - Desktop control features (computer use) are unavailable by design.
 - Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the clipboard manager interface to sandboxed clients as well, so the app can read and change the clipboard at any time, not only while its window has focus. KWin's development version withholds it. Until then, avoid copying secrets while Claude runs, or let your password manager clear the clipboard after a few seconds. wlroots compositors such as sway withhold it already.
 - Hardware details under _/sys/devices_, such as the models of graphics cards, disks and input devices, remain readable for graphics support. USB devices are hidden.

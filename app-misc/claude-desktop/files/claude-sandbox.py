@@ -46,6 +46,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from logging.handlers import SysLogHandler
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -567,6 +568,8 @@ PA_BLOCKED = {
 PA_CMD_MAX = 104
 PA_CMD_REPLY = 2
 PA_CMD_DELETE_RECORD_STREAM = 6
+PA_CMD_KILL_SOURCE_OUTPUT = 50
+PA_CMD_RECORD_STREAM_KILLED = 65
 PA_CMD_GET_SERVER_INFO = 20
 PA_CMD_SUBSCRIBE = 35
 # Commands whose content is read here: they create streams or carry properties.
@@ -701,17 +704,18 @@ def pa_record_target(elements):
 
 
 def pa_record_reply_source(payload):
-    """The channel and the source name in the sound server's reply to
-    CREATE_RECORD_STREAM: channel, stream index, buffer sizes, sample spec,
-    channel map, source index, source name, ... (None, None) if unreadable."""
+    """The channel, the stream's index on the server and the source name in
+    the sound server's reply to CREATE_RECORD_STREAM: channel, stream index,
+    buffer sizes, sample spec, channel map, source index, source name, ...
+    (None, None, None) if unreadable."""
     try:
         e = pa_split(payload)
     except (PaFormat, struct.error, IndexError):
-        return None, None
-    if len(e) < 3 or e[2][0] != b"L":
-        return None, None
-    name = next((x[2] for x in e[3:] if x[0] == b"t"), None)
-    return e[2][2], name
+        return None, None, None
+    if len(e) < 4 or e[2][0] != b"L" or e[3][0] != b"L":
+        return None, None, None
+    name = next((x[2] for x in e[4:] if x[0] == b"t"), None)
+    return e[2][2], e[3][2], name
 
 
 def pa_set_host_name(payload, host):
@@ -754,9 +758,17 @@ class AudioConnection:
         # Recording streams the sound server has yet to confirm, streams this
         # broker deleted again, and the tags of its own delete requests.
         self.record_tags = set()
+        # Recording streams the server confirmed: channel -> the stream's index
+        # on the server. A revoke ends these streams one by one; the
+        # connection stays, so the app can ask for the microphone again
+        # (Chromium does not reconnect to the sound server).
+        self.record_streams = {}
         self.dead_channels = set()
-        # tag of a delete request -> its channel. The channel number is free
-        # again once the server answers (PipeWire reuses it for the next stream).
+        # tag of this broker's own request -> (channel, free on reply). The
+        # channel of an ended stream is free again once the stream is surely
+        # gone (PipeWire reuses the number for the next stream): after the
+        # answer to a delete, or after the "stream killed" notice that follows
+        # a kill (PipeWire answers a kill before the stream has ended).
         self.own_tags = {}
         self.next_own_tag = 0
         # Both directions write to both sockets: whole packets only.
@@ -777,23 +789,50 @@ class AudioConnection:
         even when the request did not name it: the default source is a monitor
         where no microphone is present, and names can be numbers. Returns True
         if the stream was deleted again and the app got an error."""
-        channel, source = pa_record_reply_source(payload)
-        if source is not None and not source.endswith(".monitor"):
-            return False
-        log.info("audio: recording from %s refused: the microphone permission covers "
-                 "microphones only", f"the monitor source {source}" if source else "an unreadable reply")
+        channel, index, source = pa_record_reply_source(payload)
         if channel is None:
             # The stream exists on the server, but its channel is unknown here.
             raise ConnectionError("unreadable reply to a recording request")
+        if source is not None and not source.endswith(".monitor"):
+            if self.broker.core.mic_allowed():
+                self.record_streams[channel] = index
+                self.update_recording()
+                return False
+            log.info("audio: recording refused: the microphone was turned off meanwhile")
+        else:
+            log.info("audio: recording from %s refused: the microphone permission covers "
+                     "microphones only", f"the monitor source {source}" if source else "an unreadable reply")
         self.dead_channels.add(channel)
+        self.own_request(PA_CMD_DELETE_RECORD_STREAM, channel, channel, True)
+        self.to_client(pa_error_packet(tag))
+        self.update_recording()
+        return True
+
+    def own_request(self, cmd, value, channel, free_on_reply):
+        """A request of this broker on the app's connection; the server's
+        answer is not passed on."""
         own = 0xF0000000 | (self.next_own_tag & 0x0FFFFFFF)
         self.next_own_tag += 1
-        self.own_tags[own] = channel
-        body = b"L" + struct.pack(">I", PA_CMD_DELETE_RECORD_STREAM) + b"L" + struct.pack(">I", own) + \
-            b"L" + struct.pack(">I", channel)
+        self.own_tags[own] = (channel, free_on_reply)
+        body = b"L" + struct.pack(">I", cmd) + b"L" + struct.pack(">I", own) + b"L" + struct.pack(">I", value)
         self.to_server(struct.pack(">IIIII", len(body), PA_CHANNEL_COMMAND, 0, 0, 0) + body)
-        self.to_client(pa_error_packet(tag))
-        return True
+
+    def update_recording(self):
+        now = bool(self.record_streams or self.record_tags)
+        if now != self.recording:
+            self.recording = now
+            self.broker.core.audio_recording_changed()
+
+    def end_recordings(self):
+        """Microphone turned off: the server ends each recording stream and
+        tells the app so (RECORD_STREAM_KILLED). Returns how many."""
+        streams = list(self.record_streams.items())
+        self.record_streams.clear()
+        for channel, index in streams:
+            self.dead_channels.add(channel)
+            self.own_request(PA_CMD_KILL_SOURCE_OUTPUT, index, channel, False)
+        self.update_recording()
+        return len(streams)
 
     def close(self):
         self.closed = True
@@ -838,15 +877,25 @@ class AudioConnection:
                     cmd, tag = struct.unpack(">I", payload[1:5])[0], struct.unpack(">I", payload[6:10])[0]
                     # Answers to this broker's own requests.
                     if tag in self.own_tags and cmd in (PA_CMD_REPLY, PA_CMD_ERROR):
-                        # Data of the deleted stream came before this answer.
-                        self.dead_channels.discard(self.own_tags.pop(tag))
+                        ended, free_on_reply = self.own_tags.pop(tag)
+                        # An error: the stream had ended already.
+                        if free_on_reply or cmd == PA_CMD_ERROR:
+                            self.dead_channels.discard(ended)
                         continue
+                    # The server ended a recording stream (also after a revoke);
+                    # all of its data came before this notice.
+                    if cmd == PA_CMD_RECORD_STREAM_KILLED and len(payload) >= 15 and payload[10:11] == b"L":
+                        killed = struct.unpack(">I", payload[11:15])[0]
+                        self.dead_channels.discard(killed)
+                        self.record_streams.pop(killed, None)
+                        self.update_recording()
                     if cmd == PA_CMD_REPLY and tag in self.record_tags:
                         self.record_tags.discard(tag)
                         if self.refuse_record_reply(tag, payload):
                             continue
-                    elif cmd == PA_CMD_ERROR:
+                    elif cmd == PA_CMD_ERROR and tag in self.record_tags:
                         self.record_tags.discard(tag)
+                        self.update_recording()
                     # The reply to GET_SERVER_INFO names this computer.
                     if cmd == PA_CMD_REPLY and tag in self.info_tags:
                         self.info_tags.discard(tag)
@@ -906,12 +955,14 @@ class AudioConnection:
                     if not self.broker.core.mic_request():
                         self.to_client(pa_error_packet(tag))
                         continue
-                    self.recording = True
-                    self.broker.core.audio_recording_changed()
                     # The reply tells which source the server chose.
                     if len(self.record_tags) > 64:
                         self.record_tags.clear()
                     self.record_tags.add(tag)
+                    self.update_recording()
+                if cmd == PA_CMD_DELETE_RECORD_STREAM and len(payload) >= 15 and payload[10:11] == b"L":
+                    self.record_streams.pop(struct.unpack(">I", payload[11:15])[0], None)
+                    self.update_recording()
                 if cmd == PA_CMD_AUTH:
                     # No shared memory or memfd: the client configuration in
                     # the sandbox asks for that, this enforces it.
@@ -972,10 +1023,14 @@ class AudioBroker:
 
     def cut_recording(self):
         with self.lock:
-            victims = [c for c in self.conns if c.recording]
-        for c in victims:
-            c.close()
-        return len(victims)
+            conns = [c for c in self.conns if c.recording]
+        ended = 0
+        for c in conns:
+            try:
+                ended += c.end_recordings()
+            except OSError:
+                c.close()
+        return ended
 
 
 # ------------------------------------------------------------------- core ---
@@ -984,6 +1039,12 @@ class AudioBroker:
 
 SECRETS_NAME = "org.gentooplusplus.ClaudeSandbox.Secrets"
 SECRETS_MARK = "claude-desktop-sandbox"
+# The names of the attributes the app gives its entries get this prefix in the
+# keyring, so the app cannot make an entry that another program's search would
+# find (that program would then use a value the app chose). The app sees the
+# names without it. libsecret's own schema attribute stays as it is.
+SECRETS_PREFIX = SECRETS_MARK + ":"
+SECRETS_UNPREFIXED = ("xdg:schema",)
 # How long an entry found to carry the mark stays accepted without asking the
 # keyring again. Short: keyrings reuse entry paths (KDE Wallet numbers its
 # entries anew whenever its service starts).
@@ -1011,7 +1072,8 @@ class SecretBroker:
     talks to this bridge; the bridge passes the calls on to your keyring and
     marks every entry the app creates with the attribute SECRETS_MARK.
     Searches always include the mark, and only marked entries can be read,
-    changed or deleted. Locking, creating or deleting collections and setting
+    changed or deleted. The app's attribute names get SECRETS_PREFIX in the
+    keyring; entries made by earlier versions, without it, are still found. Locking, creating or deleting collections and setting
     aliases are refused. Secrets travel end to end between libsecret and your
     keyring (the session encryption is negotiated between the two); the
     bridge does not decrypt them."""
@@ -1083,11 +1145,33 @@ class SecretBroker:
             raise _UpstreamError(err, reply)
         return reply
 
+    @staticmethod
+    def _to_keyring(attrs):
+        """The app's attributes as stored: prefixed names, plus the mark."""
+        out = {(k if k in SECRETS_UNPREFIXED else SECRETS_PREFIX + k): v
+               for k, v in dict(attrs).items()}
+        out[SECRETS_MARK] = "1"
+        return out
+
+    @staticmethod
+    def _to_app(attrs):
+        """Stored attributes as the app sees them: names without the prefix."""
+        return {(k[len(SECRETS_PREFIX):] if k.startswith(SECRETS_PREFIX) else k): v
+                for k, v in dict(attrs).items()}
+
     def _marked_search(self, attrs):
-        attrs = dict(attrs)
-        attrs[SECRETS_MARK] = "1"
-        r = self._upstream_call(SS_ROOT, SS + "Service", "SearchItems", "a{ss}", (attrs,))
-        unlocked, locked = r.body
+        unlocked, locked = [], []
+        legacy = dict(attrs)
+        legacy[SECRETS_MARK] = "1"
+        # Entries stored with the prefix first, then entries from versions
+        # without it (the same search, unprefixed). The app cannot add
+        # unprefixed entries any more.
+        for query in (self._to_keyring(attrs), legacy):
+            r = self._upstream_call(SS_ROOT, SS + "Service", "SearchItems", "a{ss}", (query,))
+            unlocked += [i for i in r.body[0] if i not in unlocked]
+            locked += [i for i in r.body[1] if i not in locked]
+            if not attrs:
+                break
         self._remember(*unlocked, *locked)
         return unlocked, locked
 
@@ -1194,9 +1278,7 @@ class SecretBroker:
                 props, secret, replace = body
                 props = dict(props)
                 _, attrs = props.get(SS + "Item.Attributes", ("a{ss}", {}))
-                attrs = dict(attrs)
-                attrs[SECRETS_MARK] = "1"
-                props[SS + "Item.Attributes"] = ("a{ss}", attrs)
+                props[SS + "Item.Attributes"] = ("a{ss}", self._to_keyring(attrs))
                 out_sig, out = self._forward(path, iface, member, sig, (props, secret, replace))
                 if out[0] and out[0] != "/":
                     self._remember(out[0])
@@ -1257,12 +1339,18 @@ class SecretBroker:
                 raise Denied("this entry does not belong to Claude")
             if member == "Set":
                 if body[1] == "Attributes":
-                    attrs = dict(body[2][1])
-                    attrs[SECRETS_MARK] = "1"
-                    body = (body[0], body[1], ("a{ss}", attrs))
+                    body = (body[0], body[1], ("a{ss}", self._to_keyring(body[2][1])))
                 elif body[1] != "Label":
                     raise Denied(f"changing {body[1]} is not allowed")
-            return self._forward(path, "org.freedesktop.DBus.Properties", member, sig, body)
+                return self._forward(path, "org.freedesktop.DBus.Properties", member, sig, body)
+            out_sig, out = self._forward(path, "org.freedesktop.DBus.Properties", member, sig, body)
+            if member == "GetAll" and "Attributes" in out[0]:
+                props = dict(out[0])
+                props["Attributes"] = ("a{ss}", self._to_app(props["Attributes"][1]))
+                out = (props,)
+            elif member == "Get" and body[1] == "Attributes":
+                out = (("a{ss}", self._to_app(out[0][1])),)
+            return out_sig, out
         raise Denied("no such object")
 
     # ------------------------------------------------------------ signals ---
@@ -1317,6 +1405,118 @@ class Grant:
                 "remaining": remaining(self.expires), **self.data}
 
 
+# ------------------------------------------------------------- link bridge ---
+
+LINKS_NAME = "org.gentooplusplus.ClaudeSandbox.Links"
+LINKS_PATH = "/org/gentooplusplus/ClaudeSandbox/Links"
+LINK_SCHEMES = ("http", "https", "mailto", "claude")
+# Parameters of a mail link that only fill in the message. Others, such as
+# "attach", make some mail clients attach local files.
+MAILTO_KEEP = ("to", "cc", "bcc", "subject", "body")
+LINKS_PER_MINUTE = 20
+
+
+def checked_link(uri):
+    """The link to open, or ValueError. Web, mail and claude:// links only."""
+    if not isinstance(uri, str) or not 0 < len(uri) <= 8192 \
+            or any(ord(c) < 0x21 or ord(c) == 0x7f for c in uri):
+        raise ValueError("not a link")
+    parts = urllib.parse.urlsplit(uri)
+    scheme = parts.scheme.lower()
+    if scheme not in LINK_SCHEMES:
+        raise ValueError(f"links of the kind '{scheme or '?'}' are not opened from the sandbox")
+    if scheme in ("http", "https") and not parts.hostname:
+        raise ValueError("a web link without a host")
+    if scheme == "mailto":
+        query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                 if k.lower() in MAILTO_KEEP]
+        uri = urllib.parse.urlunsplit(("mailto", "", parts.path,
+                                       urllib.parse.urlencode(query, quote_via=urllib.parse.quote), ""))
+    return uri
+
+
+class LinkBroker:
+    """Opens links for the app. The OpenURI portal would also open local files
+    and links of every other kind (steam://, vscode://, ...) with programs
+    outside the sandbox, often without asking: it opens without a question
+    whenever only one program handles a kind of link or file. So the app does
+    not reach the portal; its xdg-open asks this service, which passes on web,
+    mail and claude:// links only."""
+
+    def __init__(self):
+        self.reason = ""
+        self.recent = collections.deque()
+
+    def start(self):
+        try:
+            from jeepney import MatchRule, message_bus
+            from jeepney.io.threading import DBusRouter, Proxy, open_dbus_connection
+        except ImportError:
+            self.reason = "the jeepney module is missing"
+            return False
+        self.j = sys.modules["jeepney"]
+        try:
+            self.router = DBusRouter(open_dbus_connection(bus="SESSION"))
+            bus = Proxy(message_bus, self.router)
+            if bus.RequestName(LINKS_NAME, 4)[0] != 1:  # DO_NOT_QUEUE; 1 = primary owner
+                self.reason = "the link service name is taken (another Claude session?)"
+                return False
+        except Exception as exc:
+            self.reason = f"no session bus ({exc})"
+            return False
+        self.calls = self.router.filter(MatchRule(type="method_call"), queue=queue.Queue())
+        threading.Thread(target=self._loop, daemon=True).start()
+        log.info("link service ready")
+        return True
+
+    def _loop(self):
+        HF = self.j.HeaderFields
+        while True:
+            msg = self.calls.queue.get()
+            f = msg.header.fields
+            try:
+                if (f.get(HF.path), f.get(HF.interface), f.get(HF.member)) != (LINKS_PATH, LINKS_NAME, "Open") \
+                        or f.get(HF.signature) != "s":
+                    raise ValueError("unknown method")
+                self.open(msg.body[0])
+                reply = self.j.new_method_return(msg)
+            except ValueError as exc:
+                reply = self.j.new_error(msg, "org.freedesktop.DBus.Error.AccessDenied", "s",
+                                         (f"Claude sandbox: {exc}",))
+            except Exception as exc:
+                reply = self.j.new_error(msg, "org.freedesktop.DBus.Error.Failed", "s", (str(exc),))
+            if not msg.header.flags & 1:  # NO_REPLY_EXPECTED
+                self.router.send(reply)
+
+    def open(self, uri):
+        try:
+            uri = checked_link(uri)
+        except ValueError as exc:
+            log.info("link refused: %s", exc)
+            raise
+        now = time.monotonic()
+        while self.recent and now - self.recent[0] > 60:
+            self.recent.popleft()
+        if len(self.recent) >= LINKS_PER_MINUTE:
+            log.info("link refused: more than %d links in a minute", LINKS_PER_MINUTE)
+            raise ValueError("too many links in a short time")
+        self.recent.append(now)
+        log.info("opening link (%s)", urllib.parse.urlsplit(uri).scheme)
+        m = self.j.new_method_call(self.j.DBusAddress("/org/freedesktop/portal/desktop",
+                                                      bus_name="org.freedesktop.portal.Desktop",
+                                                      interface="org.freedesktop.portal.OpenURI"),
+                                   "OpenURI", "ssa{sv}", ("", uri, {}))
+        try:
+            reply = self.router.send_and_get_reply(m, timeout=30)
+            if reply.header.message_type != self.j.MessageType.error:
+                return
+        except Exception:
+            pass
+        # No portal on this desktop: its own opener, outside the sandbox.
+        subprocess.Popen(["xdg-open", uri], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 class Core:
     """Permission state and mechanics; the Qt layer only displays and asks."""
 
@@ -1340,6 +1540,7 @@ class Core:
             self.agent = JsonClient(inst["AGENT_SOCKET"], on_event=self._agent_event)
         self.mounter = JsonClient(inst["MOUNT_SOCKET"]) if inst.get("MOUNT_SOCKET") else None
         self.secrets = SecretBroker() if inst.get("KEYRING") == "own" else None
+        self.links = LinkBroker()
         self.keyring = "basic"
         self.keyring_reason = "set to basic in the configuration" if inst.get("KEYRING") == "basic" else ""
         self.audio = None
@@ -1349,6 +1550,8 @@ class Core:
                                      host_name=inst.get("SANDBOX_HOSTNAME") or "claude-sandbox")
 
     def start(self):
+        if not self.links.start():
+            log.info("link service not available: %s", self.links.reason)
         if self.secrets:
             if self.secrets.start():
                 self.keyring = "own"

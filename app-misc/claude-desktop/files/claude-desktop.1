@@ -296,7 +296,9 @@ When the app starts recording, a notification asks, with
 the status window (15 minutes, 1 hour or until Claude quits), and the
 recording waits up to a minute for that.
 Revoking, from the tray, the status window or \f[B]claude-sandbox revoke
-mic\f[R], or the end of the grant stops running recordings at once.
+mic\f[R], or the end of the grant stops running recordings at once; the
+app\[cq]s connection to the sound server stays, so its next recording
+asks again.
 The broker also refuses commands that would load sound server modules,
 change devices, change, move or stop other programs\[cq] streams, list
 other programs\[cq] streams and clients, stop the sound server, or use
@@ -364,6 +366,13 @@ The app finds, reads, changes and deletes only marked entries.
 Your other secrets are invisible to it, even when it asks for them by
 their exact address; locking the keyring, creating or deleting
 collections and changing aliases are refused.
+.IP \[bu] 2
+The names of the attributes the app gives its entries are stored with
+the prefix \f[I]claude-desktop-sandbox:\f[R] (the app sees them without
+it), so other programs\[cq] searches never find an entry the app made
+and never use a value it chose.
+Entries from versions before this, stored without the prefix, are still
+found.
 .IP \[bu] 2
 Secrets travel encrypted between the app and your keyring; the bridge
 does not decrypt them.
@@ -528,9 +537,24 @@ sandbox manager\[cq]s icon does not depend on it.
 Together with \f[B]CLAUDE_NOTIFICATIONS=off\f[R], no path is left by
 which the desktop shell opens files the app names.
 .PP
-Links open in your normal browser through the OpenURI portal, which is
-limited to links.
-Local files are never opened outside the sandbox.
+Links open in your normal browser through the sandbox manager\[cq]s link
+service.
+It passes on web and mail links (http, https and mailto, the latter
+without parameters such as attach, which some mail clients use to attach
+local files) and claude:// links, at most 20 a minute.
+The app does not reach the OpenURI portal itself: the portal would also
+open local files and links of every other kind (steam://, vscode://,
+\&...)
+with programs outside the sandbox, and it does so without asking
+whenever only one program handles that kind.
+Without the sandbox manager (\f[B]CLAUDE_MANAGER=0\f[R]), the app\[cq]s
+links go to the portal directly.
+.PP
+The portals\[cq] host registry is not reachable either: through it, the
+app could present itself to the portals as any other installed program,
+with that program\[cq]s name in notifications and its permissions.
+The portals identify the app by the program that started it, normally
+the Claude menu entry.
 .PP
 The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be
 added to \f[B]CLAUDE_PORTALS\f[R].
@@ -570,6 +594,12 @@ user namespaces instead.
 \f[I]/dev/kvm\f[R] and \f[I]/dev/vhost-vsock\f[R] are available
 (\f[B]CLAUDE_COWORK\f[R]).
 Folders you share with Cowork must be inside a workspace.
+This hands the app the kernel\[cq]s virtualization interface, which the
+system call filter does not narrow, and VSOCK sockets, which do not pass
+through the sandbox\[cq]s network rules: the app can reach VSOCK
+services of this computer, if any run (agents of other virtual machines,
+for example).
+Set \f[B]CLAUDE_COWORK=0\f[R] if you do not use Cowork.
 .TP
 \f[B]Sound and microphone\f[R]
 Through the audio broker of the sandbox manager: playback is on
@@ -958,6 +988,12 @@ Anthropic, which the app needs to work.
 Anything the app writes into a workspace, such as scripts, Makefiles or
 git hooks, runs without the sandbox when you execute it yourself.
 Review it first.
+A file that looks like a document can be a script or a launcher (a
+\&.desktop file shows the name and icon it chooses); Dolphin asks
+whether to open or execute such a file, so answer Open unless you
+checked it.
+Opening a folder also lets the file manager make previews, which decodes
+the files there outside the sandbox.
 .IP \[bu] 2
 Desktop control features (computer use) are unavailable by design.
 .IP \[bu] 2

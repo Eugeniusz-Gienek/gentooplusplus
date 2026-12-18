@@ -504,10 +504,11 @@ starts recording, a notification asks, with <strong>Review…</strong> and
 (15 minutes, 1 hour or until Claude quits), and the recording waits up
 to a minute for that. Revoking, from the tray, the status window or
 <strong>claude-sandbox revoke mic</strong>, or the end of the grant
-stops running recordings at once. The broker also refuses commands that
-would load sound server modules, change devices, change, move or stop
-other programs’ streams, list other programs’ streams and clients, stop
-the sound server, or use shared memory.
+stops running recordings at once; the app’s connection to the sound
+server stays, so its next recording asks again. The broker also refuses
+commands that would load sound server modules, change devices, change,
+move or stop other programs’ streams, list other programs’ streams and
+clients, stop the sound server, or use shared memory.
 </dd>
 <dt><strong>Always</strong></dt>
 <dd>
@@ -575,6 +576,11 @@ reads, changes and deletes only marked entries. Your other secrets are
 invisible to it, even when it asks for them by their exact address;
 locking the keyring, creating or deleting collections and changing
 aliases are refused.</li>
+<li>The names of the attributes the app gives its entries are stored
+with the prefix <em>claude-desktop-sandbox:</em> (the app sees them
+without it), so other programs’ searches never find an entry the app
+made and never use a value it chose. Entries from versions before this,
+stored without the prefix, are still found.</li>
 <li>Secrets travel encrypted between the app and your keyring; the
 bridge does not decrypt them.</li>
 <li>The entries appear in your keyring manager as Chromium Safe Storage
@@ -716,9 +722,21 @@ picture itself), so this matters only for an app that misbehaves.
 sandbox manager’s icon does not depend on it. Together with
 <strong>CLAUDE_NOTIFICATIONS=off</strong>, no path is left by which the
 desktop shell opens files the app names.</p>
-<p>Links open in your normal browser through the OpenURI portal, which
-is limited to links. Local files are never opened outside the
-sandbox.</p>
+<p>Links open in your normal browser through the sandbox manager’s link
+service. It passes on web and mail links (http, https and mailto, the
+latter without parameters such as attach, which some mail clients use to
+attach local files) and claude:// links, at most 20 a minute. The app
+does not reach the OpenURI portal itself: the portal would also open
+local files and links of every other kind (steam://, vscode://, …) with
+programs outside the sandbox, and it does so without asking whenever
+only one program handles that kind. Without the sandbox manager
+(<strong>CLAUDE_MANAGER=0</strong>), the app’s links go to the portal
+directly.</p>
+<p>The portals’ host registry is not reachable either: through it, the
+app could present itself to the portals as any other installed program,
+with that program’s name in notifications and its permissions. The
+portals identify the app by the program that started it, normally the
+Claude menu entry.</p>
 <p>The portals ScreenCast, Screenshot, RemoteDesktop and Camera can be
 added to <strong>CLAUDE_PORTALS</strong>. They give access to the
 screen, to keyboard and mouse, or to the camera, so add them only for
@@ -756,7 +774,12 @@ instead.</p>
 <dd>
 <em>/dev/kvm</em> and <em>/dev/vhost-vsock</em> are available
 (<strong>CLAUDE_COWORK</strong>). Folders you share with Cowork must be
-inside a workspace.
+inside a workspace. This hands the app the kernel’s virtualization
+interface, which the system call filter does not narrow, and VSOCK
+sockets, which do not pass through the sandbox’s network rules: the app
+can reach VSOCK services of this computer, if any run (agents of other
+virtual machines, for example). Set <strong>CLAUDE_COWORK=0</strong> if
+you do not use Cowork.
 </dd>
 <dt><strong>Sound and microphone</strong></dt>
 <dd>
@@ -1088,7 +1111,11 @@ anything inside the sandbox can be sent to the internet, including to
 Anthropic, which the app needs to work.</li>
 <li>Anything the app writes into a workspace, such as scripts, Makefiles
 or git hooks, runs without the sandbox when you execute it yourself.
-Review it first.</li>
+Review it first. A file that looks like a document can be a script or a
+launcher (a .desktop file shows the name and icon it chooses); Dolphin
+asks whether to open or execute such a file, so answer Open unless you
+checked it. Opening a folder also lets the file manager make previews,
+which decodes the files there outside the sandbox.</li>
 <li>Desktop control features (computer use) are unavailable by
 design.</li>
 <li>Clipboard on KDE Plasma: up to at least Plasma 6.7, KWin offers the
